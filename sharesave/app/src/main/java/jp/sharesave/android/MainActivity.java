@@ -498,6 +498,11 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams frameParams=new LinearLayout.LayoutParams(-1,dp(36));
             frameParams.topMargin=dp(6);
             detail.addView(frameButton,frameParams);
+            Button saveCandidateButton=ShareSaveTheme.button(this,"↓ この動画を保存",true);
+            saveCandidateButton.setTextSize(12);
+            LinearLayout.LayoutParams saveParams=new LinearLayout.LayoutParams(-1,dp(42));
+            saveParams.topMargin=dp(7);
+            detail.addView(saveCandidateButton,saveParams);
             final double candidateDuration=seconds;
             View.OnClickListener previewAction=v->
                 showStreamFramePreview(c,candidateDuration,userAgent,
@@ -508,7 +513,7 @@ public class MainActivity extends Activity {
 
             row.setClickable(true);
             row.setBackground(ShareSaveTheme.panel(this,index==0));
-            row.setOnClickListener(v->{
+            View.OnClickListener saveCandidateAction=v->{
                 long age=android.os.SystemClock.elapsedRealtime()-c.foundAtMs;
                 if(age>90000){
                     new AlertDialog.Builder(this)
@@ -526,7 +531,9 @@ public class MainActivity extends Activity {
                     dialog.dismiss();
                     saveLinkWithContext(c.url,c.referer!=null?c.referer:safePage,c.origin);
                 }
-            });
+            };
+            row.setOnClickListener(saveCandidateAction);
+            saveCandidateButton.setOnClickListener(saveCandidateAction);
             list.addView(row,lp(-1,-2));
             View divider=new View(this);
             divider.setBackgroundColor(ShareSaveTheme.BG);
@@ -1359,7 +1366,12 @@ public class MainActivity extends Activity {
             .putExtra(DownloadService.EXTRA_REFERER_COOKIE,refCookie);
         try{
             startForegroundService(service);
-            display("ダウンロードを開始しました。別のアプリに移動しても継続します。");
+            // The service may reject or fail after receiving the start request:
+            // never claim the transfer actually began before it reports status.
+            showTab(2);
+            display("保存を要求しました。DL管理画面で開始状況を確認してください。");
+            if(downloadPageStatus!=null)
+                downloadPageStatus.setText("保存の開始を要求しました。処理状況を確認しています…");
         }catch(Exception e){display("ダウンロードを開始できませんでした: "+e.getMessage());}
     }
 }
