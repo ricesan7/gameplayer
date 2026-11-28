@@ -104,6 +104,8 @@ public class MainActivity extends Activity {
     private ProgressBar downloadPageProgress;
     private Button navHome,navBrowser,navDownload,navLibrary,navSettings;
     private ShareSaveNavigationIcons navigationIcons;
+    private final Set<WebView> popupViews=Collections.newSetFromMap(
+        new IdentityHashMap<WebView,Boolean>());
     private int selectedTab=0;
     private void showTab(int tab){
         selectedTab=tab;
@@ -146,6 +148,40 @@ public class MainActivity extends Activity {
     }
     private void openLibrary(){
         startActivity(new Intent(this,SavedVideosActivity.class));
+    }
+    /** Confirm intentional cross-site navigation instead of silently losing image taps. */
+    private void confirmUserNavigation(String target){
+        if(!allowed(target)){
+            display("安全でないリンク先をブロックしました。");
+            return;
+        }
+        String current=web==null?null:web.getUrl();
+        if(BrowserNavigationPolicy.sameHost(current,target)){
+            openUrl(target);
+            return;
+        }
+        String host=Uri.parse(target).getHost();
+        if(isFinishing()||isDestroyed())return;
+        new AlertDialog.Builder(this)
+            .setTitle("別のサイトを開きますか？")
+            .setMessage("移動先："+(host==null?"不明":host)+"\n画像・リンクから開いたページです。")
+            .setNegativeButton("キャンセル",null)
+            .setPositiveButton("開く",(d,w)->openUrl(target))
+            .show();
+    }
+    /** Only user-initiated popups are considered. Keep their WebViews isolated. */
+    private void releasePopup(WebView popup){
+        if(popup==null||!popupViews.remove(popup))return;
+        try{popup.stopLoading();}catch(Exception ignored){}
+        if(popup.getParent() instanceof ViewGroup){
+            ((ViewGroup)popup.getParent()).removeView(popup);
+        }
+        popup.destroy();
+    }
+    private void acceptPopupLink(WebView popup,String target){
+        if(!popupViews.contains(popup))return;
+        releasePopup(popup);
+        confirmUserNavigation(target);
     }
     private String browserUrl(){
         String url=web==null?null:web.getUrl();
@@ -1019,7 +1055,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.3.2 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.3.3 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
@@ -1072,13 +1108,21 @@ public class MainActivity extends Activity {
                 return null; // preserve original playback and headers
             }
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r) {
-                if(!r.isForMainFrame()) return false;
+                if(!r.isForMainFrame())return false;
                 String next=r.getUrl().toString();
-                if(!allowed(next)) {
-                    display("HTTPSの公開ページ以外は開けません。"); return true;
+                if(!allowed(next)){
+                    display("安全なHTTPSの公開ページ以外は開けません。");
+                    return true;
                 }
-                if(pageLockEnabled&&pinnedPageUrl!=null&&!samePage(pinnedPageUrl,next)) {
-                    display("ページ固定中：広告などのページ移動をブロックしました。");
+                BrowserNavigationPolicy.Decision decision=BrowserNavigationPolicy.decide(
+                    pinnedPageUrl,next,pageLockEnabled,r.hasGesture(),r.isRedirect());
+                if(decision==BrowserNavigationPolicy.Decision.BLOCK){
+                    display("ページ固定中：自動的な別サイトへの転送をブロックしました。");
+                    return true;
+                }
+                if(decision==BrowserNavigationPolicy.Decision.CONFIRM){
+                    // Explicit image/link tap to a different host: show destination.
+                    confirmUserNavigation(next);
                     return true;
                 }
                 return false;
@@ -1102,8 +1146,45 @@ public class MainActivity extends Activity {
             }
             @Override public boolean onCreateWindow(WebView view,boolean isDialog,
                                                       boolean isUserGesture,android.os.Message resultMsg){
-                display("広告などの別ウィンドウをブロックしました。");
-                return false;
+                if(!isUserGesture || resultMsg==null ||
+                    !(resultMsg.obj instanceof WebView.WebViewTransport)){
+                    // Preserve protection against scripted ad popups.
+                    return false;
+                }
+                final WebView popup=new WebView(MainActivity.this);
+                popupViews.add(popup);
+                popup.setVisibility(View.INVISIBLE);
+                WebSettings popupSettings=popup.getSettings();
+                popupSettings.setJavaScriptEnabled(false);
+                popupSettings.setAllowFileAccess(false);
+                popupSettings.setAllowContentAccess(false);
+                popupSettings.setSupportMultipleWindows(false);
+                popupSettings.setDomStorageEnabled(false);
+                popup.setWebViewClient(new WebViewClient(){
+                    @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
+                        if(!r.isForMainFrame())return true;
+                        String target=r.getUrl().toString();
+                        if("about:blank".equalsIgnoreCase(target))return false;
+                        acceptPopupLink(popup,target);
+                        return true;
+                    }
+                    @Override public void onPageStarted(WebView v,String url,Bitmap icon){
+                        if(url!=null && !"about:blank".equalsIgnoreCase(url)){
+                            acceptPopupLink(popup,url);
+                        }
+                    }
+                });
+                // Android requires the child WebView in the view hierarchy.
+                browserPage.addView(popup,new LinearLayout.LayoutParams(dp(1),dp(1)));
+                WebView.WebViewTransport transport=(WebView.WebViewTransport)resultMsg.obj;
+                transport.setWebView(popup);
+                resultMsg.sendToTarget();
+                // A blank popup is discarded rather than retained indefinitely.
+                downloadUiHandler.postDelayed(()->releasePopup(popup),12000);
+                return true;
+            }
+            @Override public void onCloseWindow(WebView window){
+                releasePopup(window);
             }
         });
         web.setDownloadListener((url,ua,disposition,mime,size)->{
@@ -1147,6 +1228,7 @@ public class MainActivity extends Activity {
         downloadUiHandler.removeCallbacks(updateDownloadUi);
         previewPool.shutdownNow();
         framePreviewPool.shutdownNow();
+        for(WebView popup:new ArrayList<>(popupViews))releasePopup(popup);
         web.stopLoading();
         web.destroy();
         super.onDestroy();
