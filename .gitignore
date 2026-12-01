@@ -1,0 +1,8 @@
+# Never commit Android signing keys or local signing configuration.
+*.keystore
+*.jks
+*.p12
+*.pfx
+keystore.properties
+local.properties
+*.signing-secrets
