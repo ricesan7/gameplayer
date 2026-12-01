@@ -324,28 +324,22 @@ public final class DownloadService extends Service {
             queueMode=false;
             activeQueueId=null;
             synchronized(queueGate){
+                // An enqueue might have arrived between the final takeNext
+                // and this block; keep the foreground session alive in that
+                // case rather than briefly stopping/restarting the service.
+                try{
+                    if(DownloadQueueStore.hasPending(this)){
+                        executor.submit(this::drainQueue);
+                        return;
+                    }
+                }catch(Exception e){
+                    state(this).edit().putString("queue_notice",
+                        "予約一覧を読み込めません。DL管理で確認してください。").apply();
+                }
                 busy.set(false);
                 running=false;
                 state(this).edit().putBoolean("active",false).apply();
                 stopForeground(STOP_FOREGROUND_REMOVE);
-                // A new enqueue observed busy=true inside queueGate, so it may
-                // be waiting here. Start a fresh drain if this occurred.
-                if(DownloadQueueStore.hasPending(this)){
-                    busy.set(true);
-                    running=true;
-                    try{
-                        startForeground(NOTIFICATION_ID,
-                            notification("次の予約を準備しています…",-1,true),
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-                        executor.submit(this::drainQueue);
-                        return;
-                    }catch(Exception e){
-                        busy.set(false);
-                        running=false;
-                        state(this).edit().putString("queue_notice",
-                            "予約の自動開始に失敗しました。DL管理から再開してください。").apply();
-                    }
-                }
                 stopSelf();
             }
         }
