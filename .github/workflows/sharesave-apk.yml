@@ -1,8 +1,10 @@
-name: Build ShareSave APK
+name: Build ShareSave Signed APK
+
 on:
   push:
     branches: [sharesave-apk-build]
   workflow_dispatch:
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -29,12 +31,58 @@ jobs:
             'https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp' \
             --output sharesave/app/src/main/assets/yt-dlp-core-2026.08.19
           echo '1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6  sharesave/app/src/main/assets/yt-dlp-core-2026.08.19' | sha256sum --check
-      - name: Test stream URL recognition
+
+      - name: Run unit tests (debug only; never distribute debug APKs)
         run: gradle --no-daemon -p sharesave :app:testDebugUnitTest
-      - name: Build debug APK
-        run: gradle --no-daemon -p sharesave :app:assembleDebug
+
+      - name: Restore private signing key from GitHub Actions Secrets
+        shell: bash
+        env:
+          SHARESAVE_KEYSTORE_B64: ${{ secrets.SHARESAVE_KEYSTORE_B64 }}
+          SHARESAVE_KEYSTORE_PASSWORD: ${{ secrets.SHARESAVE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SHARESAVE_KEYSTORE_B64:-}" || -z "${SHARESAVE_KEYSTORE_PASSWORD:-}" ]]; then
+            echo "::error::Signing secrets not configured. Set SHARESAVE_KEYSTORE_B64 and SHARESAVE_KEYSTORE_PASSWORD in repository Settings > Secrets and variables > Actions."
+            echo "::error::Refusing to publish another ephemeral debug-signed APK."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/sharesave-release.p12"
+          printf '%s' "$SHARESAVE_KEYSTORE_B64" | base64 --decode > "$key"
+          test -s "$key"
+          keytool -list -storetype PKCS12 -keystore "$key" -storepass:env SHARESAVE_KEYSTORE_PASSWORD -alias sharesave >/dev/null
+          echo "SHARESAVE_SIGNING_KEYSTORE=$key" >> "$GITHUB_ENV"
+
+      - name: Build release APK with stable signing key
+        env:
+          SHARESAVE_KEYSTORE_PASSWORD: ${{ secrets.SHARESAVE_KEYSTORE_PASSWORD }}
+        run: gradle --no-daemon -p sharesave :app:assembleRelease
+
+      - name: Verify APK signature and pinned certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="sharesave/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+          verifier="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$verifier" verify --verbose "$apk"
+          actual=$("$verifier" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+          expected=$(tr -d '[:space:]' < sharesave/signing-cert-sha256.txt | tr '[:upper:]' '[:lower:]')
+          if [[ -z "$actual" || "$actual" != "$expected" ]]; then
+            echo "::error::APK was not signed with the pinned ShareSave release certificate"
+            echo "Expected public certificate SHA-256: $expected"
+            exit 1
+          fi
+          echo "Stable release signing certificate verified: $actual"
+
       - uses: actions/upload-artifact@v4
-        if: success()
         with:
-          name: ShareSave-v1.4.0-download-reservation-queue-apk
-          path: sharesave/app/build/outputs/apk/debug/app-debug.apk
+          name: ShareSave-v1.4.1-stable-signed-release-apk
+          path: sharesave/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Remove private key from runner
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/sharesave-release.p12"
