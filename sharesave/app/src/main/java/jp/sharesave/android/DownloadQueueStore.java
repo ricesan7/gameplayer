@@ -105,6 +105,11 @@ final class DownloadQueueStore {
         for(Item i:list)if(i.pending()||(includingActive&&i.active()))total++;
         return total;
     }
+    private static ArrayList<String> statuses(List<Item> list){
+        ArrayList<String> states=new ArrayList<>();
+        for(Item item:list)states.add(item.status);
+        return states;
+    }
     private static String safeValue(String s,int limit){
         return s==null?"":s.length()>limit?s.substring(0,limit):s;
     }
@@ -150,15 +155,13 @@ final class DownloadQueueStore {
     }
     static synchronized Item takeNext(Context c){
         ArrayList<Item> list=read(c);
-        for(int i=0;i<list.size();i++){
-            Item item=list.get(i);
-            if(!item.pending())continue;
-            Item running=item.withStatus(RUNNING,"",false);
-            list.set(i,running);
-            write(c,list);
-            return running;
-        }
-        return null;
+        int pos=DownloadQueueOrder.firstQueued(statuses(list));
+        if(pos<0)return null;
+        Item item=list.get(pos);
+        Item running=item.withStatus(RUNNING,"",false);
+        list.set(pos,running);
+        write(c,list);
+        return running;
     }
     static synchronized void finish(Context c,String id,String status,String details){
         ArrayList<Item> list=read(c);
@@ -200,16 +203,13 @@ final class DownloadQueueStore {
     }
     static synchronized boolean moveUp(Context c,String id){
         ArrayList<Item> list=read(c);
-        int previous=-1;
         for(int i=0;i<list.size();i++){
-            if(!list.get(i).pending())continue;
-            if(list.get(i).id.equals(id)){
-                if(previous<0)return false;
-                Collections.swap(list,previous,i);
-                write(c,list);
-                return true;
-            }
-            previous=i;
+            if(!list.get(i).id.equals(id))continue;
+            int prev=DownloadQueueOrder.previousQueued(statuses(list),i);
+            if(prev<0)return false;
+            Collections.swap(list,prev,i);
+            write(c,list);
+            return true;
         }
         return false;
     }
