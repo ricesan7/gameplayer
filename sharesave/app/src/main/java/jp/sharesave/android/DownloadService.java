@@ -16,6 +16,7 @@ import android.os.Environment;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.provider.MediaStore;
+import android.webkit.CookieManager;
 import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 import com.yausername.ffmpeg.FFmpeg;
@@ -31,6 +32,7 @@ public final class DownloadService extends Service {
     public static final String ACTION_CANCEL="jp.sharesave.android.CANCEL";
     public static final String ACTION_UPDATE="jp.sharesave.android.UPDATE_ENGINE";
     public static final String ACTION_RECOVER="jp.sharesave.android.RECOVER_PENDING";
+    public static final String ACTION_RESUME_QUEUE="jp.sharesave.android.RESUME_QUEUE";
     public static final String EXTRA_URL="url",EXTRA_REFERER="referer",EXTRA_UA="agent",
             EXTRA_ORIGIN="origin",EXTRA_MEDIA_COOKIE="mediaCookie",EXTRA_REFERER_COOKIE="refererCookie";
     public static final String EXTRA_URIS="uris";
@@ -40,6 +42,11 @@ public final class DownloadService extends Service {
     private static final long LIMIT=4L*1024*1024*1024;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy=new AtomicBoolean(false);
+    private final Object queueGate=new Object();
+    // Cookies are held only in memory while jobs wait, never in the saved queue.
+    private final Map<String,String[]> queuedAuth=new HashMap<>();
+    private volatile boolean queueMode=false;
+    private volatile String activeQueueId=null;
     private static volatile boolean running=false;
     public static boolean isRunning(){return running;}
     private final AtomicBoolean cancel=new AtomicBoolean(false);
@@ -170,18 +177,49 @@ public final class DownloadService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String action=intent==null?null:intent.getAction();
         if(ACTION_CANCEL.equals(action)){
-            cancel.set(true);
-            String id=processId;
-            if(id!=null)try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}
-            publish("ダウンロードを中止しています…",-1,true);
+            if(busy.get()){
+                cancel.set(true);
+                String id=processId;
+                if(id!=null)try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}
+                publish("現在の動画を中止しています…（待機中の予約は維持）",-1,true);
+            }
             return START_NOT_STICKY;
         }
-        if(!ACTION_DOWNLOAD.equals(action)&&!ACTION_SHARE.equals(action)&&
+        boolean queueRequest=ACTION_DOWNLOAD.equals(action)||
+            ACTION_RESUME_QUEUE.equals(action);
+        if(!queueRequest&&!ACTION_SHARE.equals(action)&&
             !ACTION_UPDATE.equals(action)&&!ACTION_RECOVER.equals(action)){
             stopSelf();return START_NOT_STICKY;
         }
-        if(!busy.compareAndSet(false,true)){
-            publish("別のダウンロードが進行中です",-1,true);
+        if(queueRequest){
+            synchronized(queueGate){
+                if(ACTION_DOWNLOAD.equals(action)){
+                    try{
+                        DownloadQueueStore.EnqueueResult added=DownloadQueueStore.enqueue(this,intent);
+                        state(this).edit().putString("queue_notice",added.message).apply();
+                        if(added.added){
+                            queuedAuth.put(added.id,new String[]{
+                                intent.getStringExtra(EXTRA_MEDIA_COOKIE),
+                                intent.getStringExtra(EXTRA_REFERER_COOKIE)
+                            });
+                        }else if(!DownloadQueueStore.hasPending(this)){
+                            return START_NOT_STICKY;
+                        }
+                    }catch(Exception e){
+                        state(this).edit().putString("queue_notice",
+                            "予約に追加できません: "+DownloadErrorText.scrub(e.getMessage())).apply();
+                        return START_NOT_STICKY;
+                    }
+                }
+                if(busy.get())return START_NOT_STICKY;
+                if(!DownloadQueueStore.hasPending(this)){
+                    state(this).edit().putString("queue_notice","待機中の予約はありません").apply();
+                    stopSelf();return START_NOT_STICKY;
+                }
+                busy.set(true);
+            }
+        }else if(!busy.compareAndSet(false,true)){
+            state(this).edit().putString("queue_notice","動画保存中はこの操作を開始できません").apply();
             return START_NOT_STICKY;
         }
         cancel.set(false);
@@ -195,7 +233,7 @@ public final class DownloadService extends Service {
             .putLong("debug_started_at",System.currentTimeMillis())
             .putString("debug_stage","ダウンロード準備中").apply();
         running=true;
-        String label="ダウンロード準備中";
+        String label=queueRequest?"予約キューを開始しています…":"ダウンロード準備中";
         publish(label,-1,true);
         try{
             if(Build.VERSION.SDK_INT>=29)
@@ -205,13 +243,112 @@ public final class DownloadService extends Service {
         }catch(Exception e){
             busy.set(false);
             running=false;
-            state(this).edit().putBoolean("active",false).putString("message","バックグラウンドサービスを開始できません: "+e.getMessage()).apply();
+            state(this).edit().putBoolean("active",false).putString("message",
+                "バックグラウンドサービスを開始できません: "+
+                DownloadErrorText.scrub(e.getMessage())).apply();
+            // Leave the queued jobs untouched for manual restart.
             stopSelf();
             return START_NOT_STICKY;
         }
         final Intent request=new Intent(intent);
-        executor.submit(()->executeRequest(request));
+        if(queueRequest)executor.submit(this::drainQueue);
+        else executor.submit(()->executeRequest(request));
         return START_NOT_STICKY;
+    }
+    private String freshCookie(String url){
+        if(url==null||url.isEmpty())return null;
+        try{return CookieManager.getInstance().getCookie(url);}
+        catch(Exception ignored){return null;}
+    }
+    /** Process strictly FIFO; failed or cancelled jobs never block later jobs. */
+    private void drainQueue(){
+        queueMode=true;
+        try{
+            for(;;){
+                DownloadQueueStore.Item next;
+                String[] remembered;
+                synchronized(queueGate){
+                    next=DownloadQueueStore.takeNext(this);
+                    if(next==null){
+                        // Enqueue and the transition to idle share queueGate, so
+                        // newly added jobs cannot be stranded at the boundary.
+                        break;
+                    }
+                    remembered=queuedAuth.remove(next.id);
+                }
+                activeQueueId=next.id;
+                cancel.set(false);
+                timedOut.set(false);
+                monitorEngine=false;
+                processingStage="";
+                synchronized(engineLog){engineLog.clear();}
+                state(this).edit().remove("error_detail").remove("error_summary")
+                    .remove("error_type").remove("recovery_hint")
+                    .remove("debug_last_line").remove("debug_warning").remove("preflight_result")
+                    .putLong("debug_started_at",System.currentTimeMillis())
+                    .putString("debug_stage","予約した動画を準備中").apply();
+                Intent job=new Intent(this,DownloadService.class)
+                    .setAction(ACTION_DOWNLOAD)
+                    .putExtra(EXTRA_URL,next.url)
+                    .putExtra(EXTRA_REFERER,next.referer.isEmpty()?null:next.referer)
+                    .putExtra(EXTRA_ORIGIN,next.origin.isEmpty()?null:next.origin)
+                    .putExtra(EXTRA_UA,next.agent.isEmpty()?null:next.agent);
+                String mediaCookie=remembered!=null?remembered[0]:null;
+                String refCookie=remembered!=null?remembered[1]:null;
+                if(mediaCookie==null)mediaCookie=freshCookie(next.url);
+                if(refCookie==null)refCookie=freshCookie(next.referer);
+                job.putExtra(EXTRA_MEDIA_COOKIE,mediaCookie);
+                job.putExtra(EXTRA_REFERER_COOKIE,refCookie);
+                publish("予約した動画を開始: "+next.label,-1,true);
+                boolean succeeded=executeRequest(job);
+                String outcome=cancel.get()?DownloadQueueStore.CANCELLED:
+                    succeeded?DownloadQueueStore.DONE:DownloadQueueStore.FAILED;
+                String detail=succeeded?"保存完了":cancel.get()?"ユーザーが中止":
+                    state(this).getString("error_summary","取得に失敗");
+                DownloadQueueStore.finish(this,next.id,outcome,detail);
+                activeQueueId=null;
+                cancel.set(false);
+                if(DownloadQueueStore.hasPending(this))
+                    publish("次の予約を開始しています…",-1,true);
+            }
+        }catch(Exception e){
+            state(this).edit().putString("queue_notice",
+                "予約キューの処理を中断しました: "+
+                DownloadErrorText.scrub(e.getMessage())).apply();
+            String id=activeQueueId;
+            if(id!=null)try{
+                DownloadQueueStore.finish(this,id,DownloadQueueStore.INTERRUPTED,
+                    "キュー処理が中断されました。再予約してください。");
+            }catch(Exception ignored){}
+        }finally{
+            queueMode=false;
+            activeQueueId=null;
+            synchronized(queueGate){
+                busy.set(false);
+                running=false;
+                state(this).edit().putBoolean("active",false).apply();
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                // A new enqueue observed busy=true inside queueGate, so it may
+                // be waiting here. Start a fresh drain if this occurred.
+                if(DownloadQueueStore.hasPending(this)){
+                    busy.set(true);
+                    running=true;
+                    try{
+                        startForeground(NOTIFICATION_ID,
+                            notification("次の予約を準備しています…",-1,true),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                        executor.submit(this::drainQueue);
+                        return;
+                    }catch(Exception e){
+                        busy.set(false);
+                        running=false;
+                        state(this).edit().putString("queue_notice",
+                            "予約の自動開始に失敗しました。DL管理から再開してください。").apply();
+                    }
+                }
+                stopSelf();
+            }
+        }
     }
     private Notification notification(String description,int percent,boolean active){
         Intent home=new Intent(this,MainActivity.class);
@@ -246,7 +383,8 @@ public final class DownloadService extends Service {
         lastNotifyMs=now;
         if(manager!=null)manager.notify(NOTIFICATION_ID,notification(message,percent,active));
     }
-    private void executeRequest(Intent request){
+    private boolean executeRequest(Intent request){
+        boolean succeeded=false;
         try{
             stage("バックグラウンド処理を開始しました");
             PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -277,7 +415,8 @@ public final class DownloadService extends Service {
             finish(ACTION_UPDATE.equals(request.getAction())?
                 "yt-dlpの更新確認が完了しました":
                 ACTION_RECOVER.equals(request.getAction())?
-                "保留していた動画の保存が完了しました":"ダウンロードが完了しました",false);
+                "保留していた動画の保存が完了しました":"ダウンロードが完了しました",false,true);
+            succeeded=true;
         }catch(Exception e){
             if(timedOut.get())e=new IOException(
                 "動画取得エンジンの出力やファイル増加が120秒間止まったため中断しました。",e);
@@ -293,23 +432,27 @@ public final class DownloadService extends Service {
                 .putString("recovery_hint",classified.guidance)
                 .apply();
             finish(cancel.get()?"ダウンロードを中止しました":
-                "保存失敗: "+classified.category+"。"+classified.guidance,cancel.get());
+                "保存失敗: "+classified.category+"。"+classified.guidance,cancel.get(),false);
         }finally{
             processingStage="";
             monitorEngine=false;
             monitoredOutputDir=null;
             String id=processId;processId=null;
             if(wakeLock!=null&&wakeLock.isHeld())wakeLock.release();
-            busy.set(false);
-            running=false;
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            if(!queueMode){
+                busy.set(false);
+                running=false;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+            }
         }
+        return succeeded;
     }
-     private void finish(String message,boolean cancelled){
-        publish(message,100,false);
+     private void finish(String message,boolean cancelled,boolean succeeded){
+        publish(message,succeeded?100:-1,false);
         Notification.Builder n=new Notification.Builder(this,CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(succeeded?android.R.drawable.stat_sys_download_done:
+                android.R.drawable.stat_notify_error)
             .setContentTitle("ShareSave").setContentText(message)
             .setAutoCancel(true);
         PendingIntent open=PendingIntent.getActivity(this,13,
