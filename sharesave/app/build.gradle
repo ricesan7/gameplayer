@@ -1,4 +1,11 @@
 plugins { id 'com.android.application' }
+
+// The keystore is supplied by GitHub Actions Secrets. Never add a private
+// signing key or its password to Git history. The same signing certificate is
+// pinned in ../signing-cert-sha256.txt and verified after each release build.
+def shareSaveKeyStore = System.getenv('SHARESAVE_SIGNING_KEYSTORE')
+def shareSaveKeyPassword = System.getenv('SHARESAVE_KEYSTORE_PASSWORD')
+
 android {
   namespace 'jp.sharesave.android'
   compileSdk 36
@@ -6,9 +13,28 @@ android {
     applicationId 'jp.sharesave.android'
     minSdk 29
     targetSdk 35
-    versionCode 29
-    versionName '1.4.0'
+    versionCode 30
+    versionName '1.4.1'
     ndk { abiFilters 'arm64-v8a' }
+  }
+  signingConfigs {
+    stableRelease {
+      if (shareSaveKeyStore && shareSaveKeyPassword) {
+        storeFile file(shareSaveKeyStore)
+        storePassword shareSaveKeyPassword
+        keyAlias 'sharesave'
+        keyPassword shareSaveKeyPassword
+        storeType 'pkcs12'
+      }
+    }
+  }
+  buildTypes {
+    release {
+      minifyEnabled false
+      // CI refuses to publish an unsigned release and checks the pinned cert.
+      if (shareSaveKeyStore && shareSaveKeyPassword)
+        signingConfig signingConfigs.stableRelease
+    }
   }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
