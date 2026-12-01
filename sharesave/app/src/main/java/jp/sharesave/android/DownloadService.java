@@ -182,7 +182,7 @@ public final class DownloadService extends Service {
                 String id=processId;
                 if(id!=null)try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}
                 publish("現在の動画を中止しています…（待機中の予約は維持）",-1,true);
-            }
+            }else stopSelf();
             return START_NOT_STICKY;
         }
         boolean queueRequest=ACTION_DOWNLOAD.equals(action)||
