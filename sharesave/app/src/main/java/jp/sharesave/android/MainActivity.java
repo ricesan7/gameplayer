@@ -83,6 +83,7 @@ public class MainActivity extends Activity {
                 }
                 if(stop!=null)stop.setVisibility(active?View.VISIBLE:View.GONE);
             }
+            refreshDownloadQueueUi();
             downloadUiHandler.postDelayed(this,850);
         }
     };
@@ -101,6 +102,10 @@ public class MainActivity extends Activity {
     private LinearLayout homePage,browserPage,downloadsPage,settingsPage;
     private View homeContainer,browserContainer,downloadsContainer,settingsContainer;
     private TextView browserInfo,downloadPageStatus;
+    private TextView downloadQueueCount,downloadQueueNotice;
+    private LinearLayout downloadQueueItems;
+    private Button resumeQueueButton;
+    private String queueRenderSignature="";
     private ProgressBar downloadPageProgress;
     private Button navHome,navBrowser,navDownload,navLibrary,navSettings;
     private ShareSaveNavigationIcons navigationIcons;
@@ -121,6 +126,99 @@ public class MainActivity extends Activity {
             navigationIcons.apply(navLibrary,3,false);
             navigationIcons.apply(navSettings,4,tab==3);
         }
+    }
+    /** Queue cards show only sanitized host/filename, never signed URLs or cookies. */
+    private void refreshDownloadQueueUi(){
+        if(downloadQueueItems==null||downloadQueueCount==null)return;
+        final List<DownloadQueueStore.Item> items;
+        try{items=DownloadQueueStore.snapshot(this);}
+        catch(Exception e){
+            downloadQueueCount.setText("予約一覧を読み込めません");
+            return;
+        }
+        int waiting=0,active=0;
+        StringBuilder signature=new StringBuilder();
+        for(DownloadQueueStore.Item item:items){
+            if(item.pending())waiting++;
+            if(item.active())active++;
+            signature.append(item.id).append(':').append(item.status)
+                .append(':').append(item.details).append(';');
+        }
+        boolean running=DownloadService.isRunning();
+        String notice=DownloadService.state(this).getString("queue_notice","");
+        signature.append('|').append(running).append('|').append(notice);
+        downloadQueueCount.setText("実行中 "+active+"件  •  待機中 "+waiting+"件  /  上限 "+
+            DownloadQueueStore.MAX_PENDING+"件");
+        downloadQueueNotice.setText(notice.isEmpty()?
+            "登録順に1件ずつ保存します。アプリが停止した場合、待機中の予約は再開できます。":
+            notice);
+        resumeQueueButton.setVisibility(!running&&waiting>0?View.VISIBLE:View.GONE);
+        String key=signature.toString();
+        if(queueRenderSignature.equals(key))return;
+        queueRenderSignature=key;
+        downloadQueueItems.removeAllViews();
+        int index=0;
+        for(DownloadQueueStore.Item item:items){
+            // Recent completed/failed jobs remain visible in the same queue.
+            LinearLayout card=ShareSaveTheme.card(this);
+            LinearLayout.LayoutParams outer=ShareSaveTheme.bottomMargin(this,7);
+            downloadQueueItems.addView(card,outer);
+            String status=DownloadQueueStore.RUNNING.equals(item.status)?"取得中":
+                DownloadQueueStore.QUEUED.equals(item.status)?"予約 "+(++index)+"番目":
+                DownloadQueueStore.DONE.equals(item.status)?"保存完了":
+                DownloadQueueStore.CANCELLED.equals(item.status)?"中止":
+                DownloadQueueStore.INTERRUPTED.equals(item.status)?"処理中断":"保存失敗";
+            TextView header=ShareSaveTheme.text(this,status+"  •  "+item.label,
+                13,true,item.active()?ShareSaveTheme.CYAN:ShareSaveTheme.WHITE);
+            header.setMaxLines(2);
+            card.addView(header,lp(-1,-2));
+            if(!item.details.isEmpty()){
+                TextView detail=ShareSaveTheme.text(this,item.details,
+                    11,false,ShareSaveTheme.SECONDARY);
+                detail.setMaxLines(3);
+                card.addView(detail,lp(-1,-2));
+            }
+            if(item.pending()){
+                LinearLayout buttons=horizontal();
+                Button up=ShareSaveTheme.button(this,"↑ 順番を上げる",false);
+                Button remove=ShareSaveTheme.button(this,"✕ 予約を削除",false);
+                addWeighted(buttons,up,40,5);
+                addWeighted(buttons,remove,40,0);
+                up.setOnClickListener(v->{
+                    if(DownloadQueueStore.moveUp(this,item.id)){
+                        queueRenderSignature="";
+                        refreshDownloadQueueUi();
+                    }
+                });
+                remove.setOnClickListener(v->{
+                    if(DownloadQueueStore.removePending(this,item.id)){
+                        queueRenderSignature="";
+                        refreshDownloadQueueUi();
+                    }
+                });
+                LinearLayout.LayoutParams actions=lp(-1,-2);
+                actions.topMargin=dp(7);
+                card.addView(buttons,actions);
+            }
+        }
+        if(items.isEmpty()){
+            TextView empty=ShareSaveTheme.text(this,"予約はありません。ブラウザの配信候補から動画を追加できます。",
+                12,false,ShareSaveTheme.SECONDARY);
+            downloadQueueItems.addView(empty,lp(-1,-2));
+        }
+    }
+    private void resumeDownloadQueue(){
+        try{
+            startForegroundService(new Intent(this,DownloadService.class)
+                .setAction(DownloadService.ACTION_RESUME_QUEUE));
+            if(downloadPageStatus!=null)
+                downloadPageStatus.setText("保存予約の再開を要求しました…");
+        }catch(Exception e){
+            display("予約キューを再開できません: "+
+                DownloadErrorText.scrub(e.getMessage()));
+        }
+        queueRenderSignature="";
+        refreshDownloadQueueUi();
     }
     private Button feature(String icon,String title,String details,Runnable action){
         Button b=ShareSaveTheme.button(this,icon+"  "+title+"\n"+details,false);
@@ -720,6 +818,10 @@ public class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if(!DownloadService.isRunning()){
+            try{DownloadQueueStore.markInterrupted(this);}
+            catch(Exception ignored){}
+        }
         browserStore=new BrowserStore(this);
         navigationIcons=new ShareSaveNavigationIcons(this);
         browserDialogs=new BrowserLibraryDialog(this,browserStore,this::openUrl,this::refreshBookmarkButton);
@@ -922,11 +1024,35 @@ public class MainActivity extends Activity {
         ShareSaveTheme.tintProgress(downloadPageProgress);
         dlCard.addView(downloadPageProgress,lp(-1,8));
         Button cancelDl=ShareSaveTheme.button(this,"✕ 中止",false);
+        cancelDl.setText("✕ 現在の1件を中止");
         cancelDl.setOnClickListener(v->DownloadService.cancelFromActivity(this));
         LinearLayout.LayoutParams cancelParams=ShareSaveTheme.bottomMargin(this,0);
         cancelParams.topMargin=dp(12);cancelParams.height=dp(42);
         dlCard.addView(cancelDl,cancelParams);
         downloadsPage.addView(dlCard,ShareSaveTheme.bottomMargin(this,12));
+
+        downloadsPage.addView(section("予約ダウンロードキュー"));
+        downloadQueueCount=ShareSaveTheme.text(this,"予約を読み込み中…",
+            13,true,ShareSaveTheme.CYAN);
+        downloadsPage.addView(downloadQueueCount,ShareSaveTheme.bottomMargin(this,5));
+        downloadQueueNotice=ShareSaveTheme.text(this,"予約を登録順に保存します。",
+            11,false,ShareSaveTheme.SECONDARY);
+        downloadsPage.addView(downloadQueueNotice,ShareSaveTheme.bottomMargin(this,8));
+        resumeQueueButton=ShareSaveTheme.button(this,"▶ 待機キューの保存を再開",true);
+        resumeQueueButton.setOnClickListener(v->resumeDownloadQueue());
+        resumeQueueButton.setVisibility(View.GONE);
+        downloadsPage.addView(resumeQueueButton,ShareSaveTheme.bottomMargin(this,8));
+        downloadQueueItems=new LinearLayout(this);
+        downloadQueueItems.setOrientation(LinearLayout.VERTICAL);
+        downloadsPage.addView(downloadQueueItems,ShareSaveTheme.bottomMargin(this,10));
+        Button clearHistory=ShareSaveTheme.button(this,"履歴を消去（予約は保持）",false);
+        clearHistory.setOnClickListener(v->{
+            DownloadQueueStore.clearHistory(this);
+            queueRenderSignature="";
+            refreshDownloadQueueUi();
+        });
+        downloadsPage.addView(clearHistory,ShareSaveTheme.bottomMargin(this,12));
+
         Button completed=ShareSaveTheme.button(this,"✓ 完了した動画を表示",true);
         completed.setOnClickListener(v->openLibrary());
         downloadsPage.addView(completed,lp(-1,46));
@@ -1062,7 +1188,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.3.4 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.0 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
@@ -1349,10 +1475,6 @@ public class MainActivity extends Activity {
     private void saveLinkWithContext(String raw,String ref,String origin){
         String url=urlIn(raw);
         if(!allowed(url)){display("保存には公開HTTPSのURLが必要です。");return;}
-        if(DownloadService.isRunning()){
-            display("別の動画を保存中です。進捗は通知に表示されます。");
-            return;
-        }
         String referer=validReferer(ref);
         String mediaCookie=CookieManager.getInstance().getCookie(url);
         String refCookie=referer==null?null:CookieManager.getInstance().getCookie(referer);
@@ -1366,12 +1488,14 @@ public class MainActivity extends Activity {
             .putExtra(DownloadService.EXTRA_REFERER_COOKIE,refCookie);
         try{
             startForegroundService(service);
-            // The service may reject or fail after receiving the start request:
-            // never claim the transfer actually began before it reports status.
+            // Enqueue even if a different video is downloading. The service
+            // accepts requests FIFO and never starts a parallel transfer.
             showTab(2);
-            display("保存を要求しました。DL管理画面で開始状況を確認してください。");
-            if(downloadPageStatus!=null)
-                downloadPageStatus.setText("保存の開始を要求しました。処理状況を確認しています…");
+            display("予約を受け付けています。DL管理で順番と結果を確認してください。");
+            if(downloadPageStatus!=null&&!DownloadService.isRunning())
+                downloadPageStatus.setText("予約した動画の開始を確認しています…");
+            queueRenderSignature="";
+            refreshDownloadQueueUi();
         }catch(Exception e){display("ダウンロードを開始できませんでした: "+e.getMessage());}
     }
 }
