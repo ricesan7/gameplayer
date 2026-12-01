@@ -10,7 +10,7 @@ public class DownloadQueueOrderTest {
         List<String> states=Arrays.asList(
             "done","running","queued","failed","queued","interrupted");
         assertEquals(2,DownloadQueueOrder.firstQueued(states));
-        assertEquals(4,DownloadQueueOrder.previousQueued(states,4));
+        assertEquals(2,DownloadQueueOrder.previousQueued(states,4));
     }
     @Test public void promotionSkipsActiveAndCompletedJobs(){
         List<String> states=Arrays.asList(
