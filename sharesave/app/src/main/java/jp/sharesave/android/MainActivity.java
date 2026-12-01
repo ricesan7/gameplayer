@@ -596,7 +596,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams frameParams=new LinearLayout.LayoutParams(-1,dp(36));
             frameParams.topMargin=dp(6);
             detail.addView(frameButton,frameParams);
-            Button saveCandidateButton=ShareSaveTheme.button(this,"↓ この動画を保存",true);
+            Button saveCandidateButton=ShareSaveTheme.button(this,"＋ ダウンロード予約",true);
             saveCandidateButton.setTextSize(12);
             LinearLayout.LayoutParams saveParams=new LinearLayout.LayoutParams(-1,dp(42));
             saveParams.topMargin=dp(7);
@@ -873,7 +873,7 @@ public class MainActivity extends Activity {
         open.setOnClickListener(v->openUrl(address.getText().toString()));
         Button analyze=ShareSaveTheme.button(this,"配信解析",false);
         analyze.setOnClickListener(v->{showTab(1);selectStreamToSave();});
-        Button save=ShareSaveTheme.button(this,"↓ 保存",true);
+        Button save=ShareSaveTheme.button(this,"＋ 保存予約",true);
         save.setOnClickListener(v->{
             boolean found;
             synchronized(streamsMutex){found=!detectedStreams.isEmpty();}
