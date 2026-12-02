@@ -8,6 +8,8 @@
 
 ## 署名鍵の保存とGitHub Secrets
 
+2026年12月2日、利用者が固定署名鍵を未作成・未取得と確認したため、初回の固定署名用鍵を新規作成し、公開証明書指紋を更新しました。固定署名版の初回配布前の変更です。以後はこの鍵・指紋を変更しないでください。秘密鍵とパスワードは利用者が保管し、Secretsへ登録します。
+
 **秘密鍵はGitにコミットしない。** 鍵（.p12）をオフラインで少なくとも2か所へバックアップし、パスワードは別に管理してください。鍵を失うと今後の上書き更新ができなくなり、漏洩すると第三者に正規APKを偽装される恐れがあります。
 
 GitHub `ricesan7/gameplayer` → **Settings → Secrets and variables → Actions → New repository secret** で以下の2つを登録します。
@@ -20,7 +22,7 @@ GitHub `ricesan7/gameplayer` → **Settings → Secrets and variables → Action
 **公開証明書の固定SHA-256:**
 
 ```
-fdfc034afe19302576211966aa472974bb31eb5452018b4c8a1e84b622e07ae7
+1c7780fff39be64cfce7c04e7a6840f2fce2a6d26c10f2e5d005bced3fbad24c
 ```
 
 公開ハッシュは `sharesave/signing-cert-sha256.txt` に固定されています。APKの署名指紋が一致しなければワークフローは失敗し、成果物を公開しません。
