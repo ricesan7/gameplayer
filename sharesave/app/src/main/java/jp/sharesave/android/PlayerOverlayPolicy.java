@@ -4,6 +4,7 @@ package jp.sharesave.android;
 final class PlayerOverlayPolicy {
     static final long HIDE_DELAY_MS=3500L;
     private PlayerOverlayPolicy(){}
+    static boolean visibleAfterTap(boolean visible){return !visible;}
     static int reserved(boolean fullscreen,int normalSize){
         return fullscreen?0:normalSize;
     }

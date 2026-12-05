@@ -18,6 +18,9 @@ final class ZoomVideoLayout extends FrameLayout {
     private final VideoZoomState zoom=new VideoZoomState();
     private final int slop;
     private ZoomListener listener;
+    private Runnable gestureListener;
+    void setGestureListener(Runnable listener){gestureListener=listener;}
+    private void notifyGesture(){if(gestureListener!=null)gestureListener.run();}
     private int firstId=-1,secondId=-1;
     private float lastX,lastY,lastSpan,downX,downY;
     private boolean moved,multi;
@@ -29,7 +32,7 @@ final class ZoomVideoLayout extends FrameLayout {
         setClipChildren(true);
         setClipToPadding(true);
         setClickable(true);
-        setContentDescription("動画。ピンチで拡大・縮小、拡大中はドラッグで移動、タップで再生・停止");
+        setContentDescription("動画。ピンチで拡大・縮小、拡大中はドラッグで移動、タップで操作パネル切替（通常表示では再生・停止）");
         addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
     }
     void setZoomListener(ZoomListener listener){
@@ -84,7 +87,7 @@ final class ZoomVideoLayout extends FrameLayout {
                 moved=multi=false;seed(e,-1);downX=lastX;downY=lastY;
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
-                multi=true;moved=true;seed(e,-1);return true;
+                multi=true;moved=true;seed(e,-1);notifyGesture();return true;
             case MotionEvent.ACTION_POINTER_UP:
                 seed(e,e.getActionIndex());return true;
             case MotionEvent.ACTION_MOVE:
@@ -101,7 +104,10 @@ final class ZoomVideoLayout extends FrameLayout {
                     }
                     lastSpan=nextSpan;
                 }else{
-                    if(!moved&&Math.hypot(x-downX,y-downY)>slop)moved=true;
+                    if(!moved&&Math.hypot(x-downX,y-downY)>slop){
+                        moved=true;
+                        notifyGesture();
+                    }
                     if(moved&&zoom.scale()>1f){
                         zoom.gesture(1f,lastX,lastY,x,y);
                         applyZoom();

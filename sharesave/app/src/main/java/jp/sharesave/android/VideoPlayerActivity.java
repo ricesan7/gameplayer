@@ -260,8 +260,18 @@ public class VideoPlayerActivity extends Activity {
             return insets;
         });
         updateDisplayMode();
+        videoArea.setGestureListener(()->{
+            if(displayMode.fullscreen())showOverlay();
+        });
         videoArea.setOnClickListener(v->{
-            if(displayMode.fullscreen()){showOverlay();return;}
+            if(displayMode.fullscreen()){
+                if(PlayerOverlayPolicy.visibleAfterTap(overlayVisible))showOverlay();
+                else{
+                    ticker.removeCallbacks(hideOverlay);
+                    setOverlayVisible(false);
+                }
+                return;
+            }
             if(!prepared)return;
             if(video.isPlaying()){video.pause();resumeAfterPause=false;}
             else{video.start();resumeAfterPause=true;}
@@ -351,7 +361,7 @@ public class VideoPlayerActivity extends Activity {
     }
     private void scheduleOverlayHide(){
         ticker.removeCallbacks(hideOverlay);
-        if(PlayerOverlayPolicy.canHide(displayMode!=null&&displayMode.fullscreen(),
+        if(overlayVisible&&PlayerOverlayPolicy.canHide(displayMode!=null&&displayMode.fullscreen(),
                 prepared&&video!=null&&video.isPlaying(),touching||dragging))
             ticker.postDelayed(hideOverlay,PlayerOverlayPolicy.HIDE_DELAY_MS);
     }
@@ -361,22 +371,17 @@ public class VideoPlayerActivity extends Activity {
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event){
         int action=event.getActionMasked();
-        boolean fullscreen=displayMode!=null&&displayMode.fullscreen();
         if(action==MotionEvent.ACTION_DOWN){
             touching=true;
             ticker.removeCallbacks(hideOverlay);
         }
         boolean handled=super.dispatchTouchEvent(event);
-        // Reveal after dispatch so an initially hidden button cannot receive a
-        // tap intended for the video. Gesture routing stays in ZoomVideoLayout.
-        if(fullscreen&&!isFinishing()&&(action==MotionEvent.ACTION_POINTER_DOWN||
-                action==MotionEvent.ACTION_MOVE)&&!overlayVisible)showOverlay();
+        // Do not reveal on ACTION_UP: a video tap may have just hidden the
+        // overlay. Real zoom/pan gestures reveal via the viewport listener.
         if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
             touching=false;
-            if(displayMode!=null&&displayMode.fullscreen()&&!isFinishing()){
-                if(action==MotionEvent.ACTION_UP)showOverlay();
-                else scheduleOverlayHide();
-            }
+            if(displayMode!=null&&displayMode.fullscreen()&&!isFinishing())
+                scheduleOverlayHide();
         }
         return handled;
     }
