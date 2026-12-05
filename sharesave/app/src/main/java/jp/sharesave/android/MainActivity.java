@@ -1203,7 +1203,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.4.4 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.5 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
