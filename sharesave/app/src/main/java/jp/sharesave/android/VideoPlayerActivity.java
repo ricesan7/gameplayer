@@ -14,7 +14,6 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.os.Build;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -32,6 +31,8 @@ public class VideoPlayerActivity extends Activity {
     static final String EXTRA_URI="jp.sharesave.android.VIDEO_URI";
     static final String EXTRA_TITLE="jp.sharesave.android.VIDEO_TITLE";
     private VideoView video;
+    private ZoomVideoLayout videoArea;
+    private Button zoomReset;
     private LinearLayout root;
     private LinearLayout header;
     private Button playPause;
@@ -139,9 +140,9 @@ public class VideoPlayerActivity extends Activity {
         // Keep controls out of the SurfaceView's drawing region. This also
         // avoids overlays that can cause black video on some Android GPUs.
         root.addView(header,new LinearLayout.LayoutParams(-1,dp(58)));
-        FrameLayout videoArea=new FrameLayout(this);
-        videoArea.setBackgroundColor(Color.BLACK);
-        videoArea.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        videoArea=new ZoomVideoLayout(this,video);
+        if(state!=null)videoArea.restoreZoom(state.getFloat("video_zoom",1f),
+            state.getFloat("video_center_x",0.5f),state.getFloat("video_center_y",0.5f));
         root.addView(videoArea,new LinearLayout.LayoutParams(-1,0,1));
 
         LinearLayout controls=new LinearLayout(this);
@@ -213,14 +214,31 @@ public class VideoPlayerActivity extends Activity {
         Button exit=control("← 一覧へ");
         exit.setContentDescription("プレイヤーを終了して動画一覧へ戻る");
         exit.setOnClickListener(v->finish());
-        actions.addView(exit,new LinearLayout.LayoutParams(0,dp(46),1));
+        LinearLayout.LayoutParams exitParams=new LinearLayout.LayoutParams(0,dp(46),1);
+        exitParams.setMargins(0,0,dp(8),0);
+        actions.addView(exit,exitParams);
+        zoomReset=control("1.0×");
+        zoomReset.setContentDescription("動画の拡大をリセット");
+        zoomReset.setOnClickListener(v->videoArea.resetZoom());
+        actions.addView(zoomReset,new LinearLayout.LayoutParams(0,dp(46),1));
+        for(Button b:new Button[]{playPause,fullScreenButton,exit,zoomReset}){
+            b.setMinWidth(0);b.setMinimumWidth(0);
+            b.setPadding(dp(2),0,dp(2),0);
+            b.setMaxLines(1);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        videoArea.setZoomListener(scale->{
+            zoomReset.setText(String.format(java.util.Locale.US,"%.1f×",scale));
+            zoomReset.setContentDescription(String.format(java.util.Locale.JAPAN,
+                "拡大率 %.1f 倍。タップして等倍に戻す",scale));
+        });
         controls.addView(actions,new LinearLayout.LayoutParams(-1,dp(48)));
         root.addView(controls,new LinearLayout.LayoutParams(-1,dp(124)));
 
         setContentView(root);
         SafeWindowLayout.apply(this,root,true);
         updateDisplayMode();
-        video.setOnClickListener(v->{
+        videoArea.setOnClickListener(v->{
             if(!prepared)return;
             if(video.isPlaying()){video.pause();resumeAfterPause=false;}
             else{video.start();resumeAfterPause=true;}
@@ -317,6 +335,9 @@ public class VideoPlayerActivity extends Activity {
             video.getCurrentPosition():pendingPosition);
         state.putBoolean("display_landscape",isLandscape());
         state.putInt("display_override",displayMode.overrideValue());
+        state.putFloat("video_zoom",videoArea.zoomScale());
+        state.putFloat("video_center_x",videoArea.zoomCenterX());
+        state.putFloat("video_center_y",videoArea.zoomCenterY());
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy(){
