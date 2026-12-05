@@ -41,11 +41,12 @@ public class VideoPlayerActivity extends Activity {
     private LinearLayout header,controls;
     private WindowInsets playerInsets;
     private boolean touching=false,overlayVisible=true;
-    private final Runnable hideOverlay=()->{
+    private final Runnable hideOverlay=this::hideOverlayIfIdle;
+    private void hideOverlayIfIdle(){
         if(PlayerOverlayPolicy.canHide(displayMode!=null&&displayMode.fullscreen(),
                 prepared&&video!=null&&video.isPlaying(),touching||dragging))
             setOverlayVisible(false);
-    };
+    }
     private Button playPause;
     private Button fullScreenButton;
     private SeekBar seek;
