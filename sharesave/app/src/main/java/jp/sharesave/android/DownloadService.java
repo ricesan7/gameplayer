@@ -39,7 +39,7 @@ public final class DownloadService extends Service {
     public static final String STATE_PREF="download_state";
     private static final String CHANNEL="sharesave_downloads";
     private static final int NOTIFICATION_ID=303;
-    private static final long LIMIT=4L*1024*1024*1024;
+    private volatile String engineAbortReason="";
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy=new AtomicBoolean(false);
     private final Object queueGate=new Object();
@@ -91,6 +91,7 @@ public final class DownloadService extends Service {
     }
     private void beginWatchdog(){
         timedOut.set(false);
+        engineAbortReason="";
         timeoutWarningShown=false;
         lastObservedBytes=outputBytes(monitoredOutputDir);
         lastEngineActivity=android.os.SystemClock.elapsedRealtime();
@@ -106,23 +107,37 @@ public final class DownloadService extends Service {
         }
         long idle=android.os.SystemClock.elapsedRealtime()-lastEngineActivity;
         boolean isMerging="MERGING".equals(processingStage);
-        long warningAfter=isMerging?90000L:45000L;
-        long abortAfter=isMerging?300000L:120000L;
+        long warningAfter=DownloadSafety.warningMillis(isMerging);
+        long abortAfter=DownloadSafety.abortMillis(isMerging);
+        File work=monitoredOutputDir;
+        long free=work==null?-1:work.getUsableSpace();
+        state(this).edit().putLong("debug_work_bytes",size).putLong("debug_work_free",free).apply();
+        if(work!=null&&!DownloadSafety.hasSpace(free,0)){
+            abortEngine("作業領域の空き容量が不足したため中断しました。");
+            return;
+        }
         if(idle>=warningAfter && !timeoutWarningShown){
             timeoutWarningShown=true;
             state(this).edit().putString("debug_warning",
-                isMerging?"動画結合の出力とファイル変化が90秒間ありません":
-                    "取得エンジンの出力とファイル増加が45秒間止まっています").apply();
+                isMerging?"動画結合の出力とファイル変化が180秒間ありません":
+                    "取得エンジンの出力とファイル増加が90秒間止まっています").apply();
             publish("応答を待機中（通知から中止できます）",-1,true);
         }
-        if(idle>=abortAfter && timedOut.compareAndSet(false,true)){
-            monitorEngine=false;
-            state(this).edit().putString("debug_warning",
-                "最終処理中に"+(abortAfter/1000)+"秒間進捗がなかったため中断しました").apply();
-            String id=processId;
-            if(id!=null)try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}
-            publish("動画取得が応答しないため処理を中断しています",-1,true);
-        }
+        if(idle>=abortAfter)
+            abortEngine("タイムアウト: "+(abortAfter/1000)+"秒間進捗がなかったため中断しました。");
+    }
+    private synchronized void abortEngine(String reason){
+        if(!monitorEngine||timedOut.get())return;
+        engineAbortReason=reason;
+        timedOut.set(true);
+        monitorEngine=false;
+        state(this).edit().putString("debug_warning",reason).commit();
+        String id=processId;
+        if(id!=null)try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}
+        publish(reason,-1,true);
+    }
+    private String abortReason(){
+        return engineAbortReason.isEmpty()?"動画取得エンジンが応答しませんでした。":engineAbortReason;
     }
     private final ArrayDeque<String> engineLog=new ArrayDeque<>();
     private static final long UPDATE_INTERVAL=7L*24*60*60*1000;
@@ -231,6 +246,7 @@ public final class DownloadService extends Service {
             .remove("error_type").remove("recovery_hint")
             .remove("debug_last_line").remove("debug_warning").remove("preflight_result")
             .putLong("debug_started_at",System.currentTimeMillis())
+            .putLong("debug_work_bytes",0).putLong("debug_work_free",-1).putLong("debug_saved_bytes",0)
             .putString("debug_stage","ダウンロード準備中").apply();
         running=true;
         String label=queueRequest?"予約キューを開始しています…":"ダウンロード準備中";
@@ -286,6 +302,7 @@ public final class DownloadService extends Service {
                     .remove("error_type").remove("recovery_hint")
                     .remove("debug_last_line").remove("debug_warning").remove("preflight_result")
                     .putLong("debug_started_at",System.currentTimeMillis())
+            .putLong("debug_work_bytes",0).putLong("debug_work_free",-1).putLong("debug_saved_bytes",0)
                     .putString("debug_stage","予約した動画を準備中").apply();
                 Intent job=new Intent(this,DownloadService.class)
                     .setAction(ACTION_DOWNLOAD)
@@ -380,6 +397,7 @@ public final class DownloadService extends Service {
     private boolean executeRequest(Intent request){
         boolean succeeded=false;
         try{
+            DownloadDiagnostics.begin(this);
             stage("バックグラウンド処理を開始しました");
             PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
             wakeLock=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"ShareSave:Downloading");
@@ -404,16 +422,16 @@ public final class DownloadService extends Service {
                         request.getStringExtra(EXTRA_ORIGIN),request.getStringExtra(EXTRA_MEDIA_COOKIE),
                         request.getStringExtra(EXTRA_REFERER_COOKIE));
             }
-            if(timedOut.get())throw new IOException("動画取得処理が4分間応答しなかったため中断しました。別の配信候補を試してください。");
+            if(timedOut.get())throw new IOException(abortReason());
             if(cancel.get())throw new InterruptedIOException("ユーザーが中止しました");
             finish(ACTION_UPDATE.equals(request.getAction())?
                 "yt-dlpの更新確認が完了しました":
                 ACTION_RECOVER.equals(request.getAction())?
                 "保留していた動画の保存が完了しました":"ダウンロードが完了しました",false,true);
             succeeded=true;
+            DownloadDiagnostics.complete(this);
         }catch(Exception e){
-            if(timedOut.get())e=new IOException(
-                "動画取得エンジンの出力やファイル増加が120秒間止まったため中断しました。",e);
+            if(timedOut.get())e=new IOException(abortReason(),e);
             ArrayList<String> logged=getLogSnapshot();
             String summary=DownloadErrorText.select(e.getMessage(),logged);
             String detail=DownloadErrorText.details(e.getMessage(),logged);
@@ -425,6 +443,7 @@ public final class DownloadService extends Service {
                 .putString("error_type",classified.category)
                 .putString("recovery_hint",classified.guidance)
                 .apply();
+            DownloadDiagnostics.failure(this,classified.category,e.getMessage(),summary);
             finish(cancel.get()?"ダウンロードを中止しました":
                 "保存失敗: "+classified.category+"。"+classified.guidance,cancel.get(),false);
         }finally{
@@ -455,6 +474,7 @@ public final class DownloadService extends Service {
         manager.notify(NOTIFICATION_ID+1,n.build());
     }
     @Override public void onTimeout(int startId,int fgsType){
+        DownloadDiagnostics.failure(this,"Android実行時間制限","Androidのバックグラウンド実行時間制限に達しました","");
         cancel.set(true);
         String id=processId;
         if(id!=null)try{YoutubeDL.getInstance().destroyProcessById(id);}catch(Exception ignored){}
@@ -504,7 +524,8 @@ public final class DownloadService extends Service {
             if(!StreamDetails.safe(url.toString()))throw new IOException("安全なURLではありません。");
             HttpURLConnection c=(HttpURLConnection)url.openConnection();
             c.setInstanceFollowRedirects(false);
-            c.setConnectTimeout(15000);c.setReadTimeout(30000);
+            c.setConnectTimeout(20000);c.setReadTimeout(60000);
+            c.setRequestProperty("Accept-Encoding","identity");
             c.setRequestProperty("User-Agent","ShareSave/0.8.0");
             try {
                 int code=c.getResponseCode();
@@ -520,7 +541,7 @@ public final class DownloadService extends Service {
                 if(type==null||(!type.startsWith("video/")&&!type.startsWith("image/")))
                     throw new IOException("URLは動画/画像データを返しません。");
                 long size=c.getContentLengthLong();
-                if(size>LIMIT)throw new IOException("4GBの上限を超えています。");
+                if(size>0)requireMediaSpace(size);
                 expectedDirectBytes=size;
                 try(InputStream in=c.getInputStream()){
                     store(in,type,"video_"+System.currentTimeMillis(),stopFlag);
@@ -567,6 +588,8 @@ public final class DownloadService extends Service {
         rememberLog("ShareSave yt-dlp core: "+effectiveVersion);
         stage("動画の配信URLを解析しています…");
         File temp=new File(getCacheDir(),"extract-"+UUID.randomUUID());
+        if(!DownloadSafety.hasSpace(getCacheDir().getUsableSpace(),0))
+            throw new IOException("作業領域の空き容量が不足しています。");
         if(!temp.mkdirs())throw new IOException("作業領域を作成できません。");
         monitoredOutputDir=temp;
         processId="sharesave-"+UUID.randomUUID();
@@ -580,12 +603,15 @@ public final class DownloadService extends Service {
             req.addOption("--no-playlist");
             req.addOption("--no-write-thumbnail");
             req.addOption("--no-write-info-json");
-            req.addOption("--socket-timeout",12);
+            req.addOption("--socket-timeout",60);
             // Compressed manifests triggered yt-dlp's 2025.11.12 urllib bug.
             // Request uncompressed HTTP bodies even when a different core is installed.
             req.addOption("--add-header","Accept-Encoding: identity");
-            req.addOption("--fragment-retries",2);
-            req.addOption("--extractor-retries",1);
+            req.addOption("--fragment-retries",5);
+            req.addOption("--abort-on-unavailable-fragments");
+            req.addOption("--retry-sleep","fragment:exp=1:20");
+            req.addOption("--retry-sleep","http:exp=1:20");
+            req.addOption("--extractor-retries",2);
             req.addOption("--newline");
             // HLS and DASH are fragmented streams, not browser-cache files.
             // Be conservative: many parallel fragments can trigger CDN rate limits.
@@ -593,8 +619,8 @@ public final class DownloadService extends Service {
             if(referer!=null)req.addOption("--referer",referer);
             if(origin!=null)req.addOption("--add-header","Origin:"+origin);
             if(userAgent!=null&&!userAgent.isEmpty())req.addOption("--user-agent",userAgent);
-            req.addOption("--retries",2);
-            req.addOption("--max-filesize","4096M");
+            req.addOption("--retries",5);
+            req.addOption("--continue");
             // Prefer a complete audio+video format: it avoids lengthy FFmpeg
             // merging when an already muxed HLS format is available.
             // Split best-video/best-audio remains the fallback.
@@ -655,7 +681,7 @@ public final class DownloadService extends Service {
                         if(raw!=null){
                             timedOut.set(false);
                             File saved=HlsFileOutput.correctExtension(raw);
-                            if(saved.length()>LIMIT)throw new IOException("取得済み動画がサイズ上限を超えています。");
+                            
                             stage("MP4変換に失敗したため、取得済みTS動画を救出しています…");
                             publishCompletedVideo(saved,stopFlag);
                             state(this).edit().putString("hls_save_mode",
@@ -667,7 +693,7 @@ public final class DownloadService extends Service {
                 }
                 throw engineError;
             }finally{monitorEngine=false;processingStage="SAVING";}
-            if(timedOut.get())throw new IOException("取得エンジンが応答しませんでした。");
+            if(timedOut.get())throw new IOException(abortReason());
             if(stopFlag.get())throw new IOException("中止しました。");
             stage("ダウンロード完了・保存ファイルを検証中…");
             File[] files=temp.listFiles(f->f.isFile() &&
@@ -685,7 +711,7 @@ public final class DownloadService extends Service {
                 // Never publish an MPEG-TS file as video/mp4.
                 result=HlsFileOutput.correctExtension(result);
             }
-            if(result.length()>LIMIT||result.length()==0)
+            if(result.length()==0)
                 throw new IOException("保存する動画のサイズが不正です。");
             String type=CompletedVideoFile.mime(result.getName());
             if(type==null)throw new IOException("未対応の動画形式です。");
@@ -703,8 +729,8 @@ public final class DownloadService extends Service {
         String type=CompletedVideoFile.mime(video.getName());
         if(type==null)throw new IOException("動画の保存形式を判定できません");
         long space=PendingVideoStore.freeSpaceForMedia(this);
-        long needed=video.length()+128L*1024L*1024L;
-        if(space>0 && space<needed){
+        long needed=DownloadSafety.requiredSpace(video.length());
+        if(!DownloadSafety.hasSpace(space,video.length())){
             File pending=PendingVideoStore.hold(this,video);
             throw new IOException("端末への保存容量が不足しています。"+
                 "取得済み動画を保留しました。少なくとも"+
@@ -739,14 +765,20 @@ public final class DownloadService extends Service {
         if(file==null)throw new IOException(
             "保留された動画は見つかりませんでした。旧バージョンで一時ファイルが削除された可能性があります。");
         stage("保存待ちの動画を端末へ復旧しています…");
-        if(file.length()>LIMIT)throw new IOException("ファイルが4GBの上限を超えています");
+        requireMediaSpace(file.length());
         expectedSavingBytes=file.length();
         try(InputStream in=new FileInputStream(file)){
             store(in,CompletedVideoFile.mime(file.getName()),file.getName(),cancel);
         }finally{expectedSavingBytes=-1;}
         if(!file.delete())rememberLog("Pending video cleanup failed: "+file.getName());
     }
+    private void requireMediaSpace(long remaining) throws IOException {
+        if(!DownloadSafety.hasSpace(PendingVideoStore.freeSpaceForMedia(this),remaining))
+            throw new IOException("端末への保存容量が不足しています。空き容量を確保してください。");
+    }
     private void store(InputStream in,String type,String filename,AtomicBoolean stopFlag) throws Exception {
+        long expected=expectedSavingBytes>0?expectedSavingBytes:expectedDirectBytes;
+        requireMediaSpace(Math.max(0,expected));
         boolean image=type.startsWith("image/");
         String ext=image?(type.contains("png")?".png":type.contains("webp")?".webp":".jpg"):
             type.equals("video/mp2t")?".ts":type.equals("video/x-matroska")?".mkv":
@@ -765,14 +797,17 @@ public final class DownloadService extends Service {
         boolean okay=false;
         try(OutputStream out=getContentResolver().openOutputStream(uri)){
             if(out==null)throw new IOException("保存先を開けませんでした。");
-            byte[] buf=new byte[65536];long total=0;int n;
+            byte[] buf=new byte[65536];long total=0;long checked=0;int n;
             publish("端末へ保存しています…",-1,true);
             while((n=in.read(buf))!=-1){
                 if(stopFlag.get())throw new IOException("中止しました。");
                 total+=n;
-                if(total>LIMIT)throw new IOException("4GBの上限を超えています。");
                 out.write(buf,0,n);
-                long expected=expectedSavingBytes>0?expectedSavingBytes:expectedDirectBytes;
+                if(total-checked>=16L*1024*1024){
+                    checked=total;
+                    state(this).edit().putLong("debug_saved_bytes",total).apply();
+                    requireMediaSpace(0);
+                }
                 if(expected>0){
                     int copied=(int)Math.min(100,Math.round(total*100.0/expected));
                     // Reserve actual 100% for a fully closed, published MediaStore item.
@@ -780,7 +815,9 @@ public final class DownloadService extends Service {
                     publish("端末へ保存中 "+copied+"%（最終工程）",shown,true);
                 }
             }
+            state(this).edit().putLong("debug_saved_bytes",total).apply();
             if(total==0)throw new IOException("動画が空でした。");
+            if(expected>0 && total!=expected)throw new IOException("動画の取得サイズが一致しません。通信切断または保存不完全です。");
             // Wait for output.close() before marking the file visible to gallery.
         }catch(Exception writeError){
             try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}

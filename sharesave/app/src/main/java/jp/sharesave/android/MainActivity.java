@@ -819,6 +819,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if(!DownloadService.isRunning()){
+            DownloadDiagnostics.recoverInterrupted(this);
             try{DownloadQueueStore.markInterrupted(this);}
             catch(Exception ignored){}
         }
@@ -1110,6 +1111,20 @@ public class MainActivity extends Activity {
                 }).setNegativeButton("閉じる",null).show();
         });
         diagnostics.addView(showError,ShareSaveTheme.bottomMargin(this,9));
+        Button history=ShareSaveTheme.button(this,"失敗履歴（最大30件）・コピー",false);
+        history.setOnClickListener(v->{
+            final String report=DownloadDiagnostics.report(this);
+            TextView view=ShareSaveTheme.text(this,report,12,false,ShareSaveTheme.WHITE);
+            view.setTextIsSelectable(true);
+            view.setPadding(dp(14),dp(12),dp(14),dp(12));
+            ScrollView scroll=new ScrollView(this);scroll.addView(view);
+            new AlertDialog.Builder(this).setTitle("ダウンロード失敗履歴")
+                .setView(scroll).setPositiveButton("コピー",(dialog,which)->{
+                    ClipboardManager clip=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                    clip.setPrimaryClip(ClipData.newPlainText("ShareSave failure history",report));
+                }).setNegativeButton("閉じる",null).show();
+        });
+        diagnostics.addView(history,ShareSaveTheme.bottomMargin(this,9));
         Button updateEngine=ShareSaveTheme.button(this,"↻ yt-dlp本体の更新",false);
         updateEngine.setOnClickListener(v->{
             try{
@@ -1188,7 +1203,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.4.1 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.2 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.

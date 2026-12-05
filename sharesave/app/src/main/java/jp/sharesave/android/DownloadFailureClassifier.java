@@ -20,6 +20,16 @@ final class DownloadFailureClassifier {
         if(exception!=null)b.append(exception).append(' ');
         if(lines!=null)for(String s:lines)if(s!=null)b.append(s).append(' ');
         String log=b.toString().toLowerCase(Locale.ROOT);
+        if(log.contains("空き容量が不足")||log.contains("保存容量が不足")||
+            log.contains("no space left on device")||log.contains("enospc")||log.contains("disk full"))
+            return new Result("端末の空き容量不足",
+                "空き容量を確保し、設定から保留動画を確認してください。");
+        if(log.contains("取得サイズが一致")||log.contains("incomplete read")||log.contains("content too short"))
+            return new Result("動画データが途中で途切れました",
+                "通信状態を確認し、配信ページを更新して再試行してください。");
+        if(log.contains("端末保存に失敗しましたが動画を保留"))
+            return new Result("端末への保存失敗（動画は保留済み）",
+                "設定の保存待ち・残存動画を復旧から再試行してください。");
         if(log.contains("i/o operation on closed file")){
             return new Result("yt-dlp旧版の既知の入出力不具合",
                 "yt-dlp 2025.11.12に同じ不具合があります。アプリに同梱した修正版2026.08.19が利用されているか、エラー詳細のエンジンバージョンを確認してください。");
@@ -39,7 +49,7 @@ final class DownloadFailureClassifier {
         if(log.contains("http error 503")||log.contains("http error 502")||log.contains("http error 500"))
             return new Result("サーバーの一時的なエラー",
                 "しばらく時間を空けて再度お試しください。");
-        if(log.contains("timed out")||log.contains("timeout")||log.contains("4分以上")||
+        if(log.contains("タイムアウト")||log.contains("timed out")||log.contains("timeout")||log.contains("4分以上")||
            log.contains("応答しませんでした"))
             return new Result("通信または動画取得処理のタイムアウト",
                 "通信状態を確認し、ページ更新後に別の配信候補があれば試してください。");
