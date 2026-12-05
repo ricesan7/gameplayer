@@ -78,7 +78,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ShareSave-v1.4.2-stable-signed-release-apk
+          name: ShareSave-v1.4.3-stable-signed-release-apk
           path: sharesave/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 

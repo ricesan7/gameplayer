@@ -14,6 +14,10 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.os.Build;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -36,7 +40,8 @@ public class VideoPlayerActivity extends Activity {
     private TextView currentTime;
     private TextView totalTime;
     private Uri mediaUri;
-    private boolean prepared=false,dragging=false,manualFullscreen=false;
+    private boolean prepared=false,dragging=false;
+    private PlayerDisplayMode displayMode;
     private boolean resumeAfterPause=false;
     private int pendingPosition=0;
     private final Handler ticker=new Handler(Looper.getMainLooper());
@@ -88,8 +93,12 @@ public class VideoPlayerActivity extends Activity {
         super.onCreate(state);
         if(state!=null){
             pendingPosition=state.getInt("play_position",0);
-            manualFullscreen=state.getBoolean("manual_fullscreen",false);
+
         }
+        boolean landscape=isLandscape();
+        displayMode=new PlayerDisplayMode(landscape);
+        if(state!=null && state.getBoolean("display_landscape",landscape)==landscape)
+            displayMode.restoreOverride(state.getInt("display_override",0));
         String raw=getIntent().getStringExtra(EXTRA_URI);
         if(raw==null||!raw.startsWith("content://media/")){
             finish();return;
@@ -130,7 +139,10 @@ public class VideoPlayerActivity extends Activity {
         // Keep controls out of the SurfaceView's drawing region. This also
         // avoids overlays that can cause black video on some Android GPUs.
         root.addView(header,new LinearLayout.LayoutParams(-1,dp(58)));
-        root.addView(video,new LinearLayout.LayoutParams(-1,0,1));
+        FrameLayout videoArea=new FrameLayout(this);
+        videoArea.setBackgroundColor(Color.BLACK);
+        videoArea.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        root.addView(videoArea,new LinearLayout.LayoutParams(-1,0,1));
 
         LinearLayout controls=new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
@@ -190,10 +202,18 @@ public class VideoPlayerActivity extends Activity {
 
         fullScreenButton=control("⛶ 全画面");
         fullScreenButton.setOnClickListener(v->{
-            manualFullscreen=!manualFullscreen;
+            displayMode.toggle();
             updateDisplayMode();
         });
-        actions.addView(fullScreenButton,new LinearLayout.LayoutParams(0,dp(46),1));
+        LinearLayout.LayoutParams fullParams=new LinearLayout.LayoutParams(0,dp(46),1);
+        fullParams.setMargins(0,0,dp(8),0);
+        actions.addView(fullScreenButton,fullParams);
+        // A dedicated exit is always visible, even when immersive system bars
+        // and the title header are hidden. No overlay on the video surface.
+        Button exit=control("← 一覧へ");
+        exit.setContentDescription("プレイヤーを終了して動画一覧へ戻る");
+        exit.setOnClickListener(v->finish());
+        actions.addView(exit,new LinearLayout.LayoutParams(0,dp(46),1));
         controls.addView(actions,new LinearLayout.LayoutParams(-1,dp(48)));
         root.addView(controls,new LinearLayout.LayoutParams(-1,dp(124)));
 
@@ -235,24 +255,35 @@ public class VideoPlayerActivity extends Activity {
         if(playPause!=null)playPause.setText(
                 video!=null&&prepared&&video.isPlaying()?"Ⅱ 一時停止":"▶ 再生");
     }
-    private void updateDisplayMode(){
-        boolean landscape=getResources().getConfiguration().orientation==
+    private boolean isLandscape(){
+        return getResources().getConfiguration().orientation==
                 Configuration.ORIENTATION_LANDSCAPE;
-        boolean fullscreen=manualFullscreen||landscape;
+    }
+    private void updateDisplayMode(){
+        displayMode.orientationChanged(isLandscape());
+        boolean fullscreen=displayMode.fullscreen();
         if(header!=null)header.setVisibility(fullscreen?View.GONE:View.VISIBLE);
-        if(fullScreenButton!=null)fullScreenButton.setText(fullscreen?"⛶ 全画面解除":"⛶ 全画面");
+        if(fullScreenButton!=null)fullScreenButton.setText(fullscreen?"全画面解除":"⛶ 全画面");
         SafeWindowLayout.immersive(this,fullscreen,true);
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null){
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if(fullscreen)controller.hide(WindowInsets.Type.systemBars());
+                else controller.show(WindowInsets.Type.systemBars());
+            }
+        }
+        root.requestApplyInsets();
     }
     @Override public void onConfigurationChanged(Configuration configuration){
         super.onConfigurationChanged(configuration);
-        // A physical landscape rotation activates immersive playback automatically.
         updateDisplayMode();
     }
     @Override public void onBackPressed(){
-        if(manualFullscreen){
-            manualFullscreen=false;
+        if(displayMode.fullscreen()){
+            displayMode.leaveFullscreen();
             updateDisplayMode();
-        }else super.onBackPressed();
+        }else finish();
     }
     private void openExternally(){
         try{
@@ -284,7 +315,8 @@ public class VideoPlayerActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle state){
         state.putInt("play_position",video!=null&&prepared?
             video.getCurrentPosition():pendingPosition);
-        state.putBoolean("manual_fullscreen",manualFullscreen);
+        state.putBoolean("display_landscape",isLandscape());
+        state.putInt("display_override",displayMode.overrideValue());
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy(){
