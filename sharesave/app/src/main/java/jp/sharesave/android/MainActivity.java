@@ -1033,15 +1033,15 @@ public class MainActivity extends Activity {
         dlCard.addView(cancelDl,cancelParams);
         downloadsPage.addView(dlCard,ShareSaveTheme.bottomMargin(this,12));
 
-        downloadsPage.addView(section("許可済みHLSライブ録画"));
+        downloadsPage.addView(section("許可済みHLSストリーミング保存"));
         LinearLayout liveCard=ShareSaveTheme.card(this);
         liveCard.addView(ShareSaveTheme.text(this,
-            "配信元が X-ShareSave-Recording: allowed を返す非暗号化HTTPS HLSメディアプレイリスト専用。最長120分、TS形式。",
+            "配信元が X-ShareSave-Recording: allowed を返す非暗号化HTTPS HLSメディアプレイリスト専用。最長120分、MP4優先（非対応時はTS）。画面録画は行いません。",
             12,false,ShareSaveTheme.SECONDARY));
-        Button liveStart=ShareSaveTheme.button(this,"● ライブ録画を開始",true);
+        Button liveStart=ShareSaveTheme.button(this,"↓ ストリーミング保存開始",true);
         liveStart.setOnClickListener(v->showAuthorizedLiveDialog());
         liveCard.addView(liveStart,ShareSaveTheme.bottomMargin(this,8));
-        Button liveEnd=ShareSaveTheme.button(this,"■ 録画停止・保存",false);
+        Button liveEnd=ShareSaveTheme.button(this,"■ 取得停止・保存",false);
         liveEnd.setOnClickListener(v->DownloadService.stopLiveFromActivity(this));
         liveCard.addView(liveEnd,lp(-1,44));
         downloadsPage.addView(liveCard,ShareSaveTheme.bottomMargin(this,12));
@@ -1223,7 +1223,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.4.8 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.9 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
@@ -1541,15 +1541,15 @@ public class MainActivity extends Activity {
         }catch(Exception e){display("保存を開始できませんでした: "+e.getMessage());}
     }
     private void showAuthorizedLiveDialog(){
-        if(DownloadService.isRunning()){display("他の保存処理が終了してから録画を開始してください。");return;}
+        if(DownloadService.isRunning()){display("他の保存処理が終了してから取得を開始してください。");return;}
         android.widget.EditText input=new android.widget.EditText(this);
         input.setSingleLine(true);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
         input.setHint("https://…/live.m3u8");
-        new AlertDialog.Builder(this).setTitle("録画許可済みHLS")
-            .setMessage("自身が管理する配信、または録画が明示的に許可されている配信のみ入力してください。配信元の許可ヘッダーを検査します。")
+        new AlertDialog.Builder(this).setTitle("保存許可済みHLS")
+            .setMessage("自身が管理する配信、または保存が明示的に許可されている配信のみ入力してください。配信元の許可ヘッダーを検査します。")
             .setView(input).setNegativeButton("キャンセル",null)
-            .setPositiveButton("許可を確認して録画",(dialog,which)->{
+            .setPositiveButton("許可を確認して保存",(dialog,which)->{
                 String url=input.getText().toString().trim();
                 try{
                     LiveHlsPlaylist.validateManifestUrl(url);
@@ -1557,7 +1557,7 @@ public class MainActivity extends Activity {
                     startForegroundService(new Intent(this,DownloadService.class)
                         .setAction(DownloadService.ACTION_RECORD_LIVE).putExtra(DownloadService.EXTRA_URL,url));
                     showTab(2);
-                }catch(Exception e){display("録画開始に失敗: "+DownloadErrorText.scrub(e.getMessage()));}
+                }catch(Exception e){display("取得開始に失敗: "+DownloadErrorText.scrub(e.getMessage()));}
             }).show();
     }
     private void saveLink(String raw){
