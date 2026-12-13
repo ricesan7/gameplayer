@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
 
 public class MainActivity extends Activity {
+    private static final int REQUEST_IMPORT_VIDEO=4107;
     private static final long LIMIT=4L*1024*1024*1024; // 4 GiB max for long HLS recordings
     private static final Pattern HTTPS=Pattern.compile("https://[^\\s<>\\\"']+",Pattern.CASE_INSENSITIVE);
     // Transfers are owned by DownloadService, not by the Activity lifecycle.
@@ -1069,7 +1070,13 @@ public class MainActivity extends Activity {
 
         Button completed=ShareSaveTheme.button(this,"✓ 完了した動画を表示",true);
         completed.setOnClickListener(v->openLibrary());
-        downloadsPage.addView(completed,lp(-1,46));
+        downloadsPage.addView(completed,ShareSaveTheme.bottomMargin(this,8));
+        Button importVideo=ShareSaveTheme.button(this,"＋ 動画ファイルを取り込む",false);
+        importVideo.setOnClickListener(v->chooseLocalVideos());
+        downloadsPage.addView(importVideo,lp(-1,46));
+        downloadsPage.addView(ShareSaveTheme.text(this,
+            "端末内の保存済み動画をShareSaveにコピーします。元のファイルは変更しません。",
+            12,false,ShareSaveTheme.SECONDARY));
 
         // SETTINGS - diagnostics and manual engine updates.
         android.widget.ScrollView settingsScroll=new android.widget.ScrollView(this);
@@ -1216,7 +1223,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.4.7 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.8 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
@@ -1468,6 +1475,45 @@ public class MainActivity extends Activity {
             if(!images.isEmpty())saveStreams(images);
             else if(url!=null)saveLink(url);
         }
+    }
+    private void chooseLocalVideos(){
+        if(DownloadService.isRunning()){
+            display("他の保存処理が終了してから取り込んでください。");
+            return;
+        }
+        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("video/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(picker,REQUEST_IMPORT_VIDEO);}
+        catch(ActivityNotFoundException e){display("ファイル選択アプリが見つかりません。");}
+    }
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode!=REQUEST_IMPORT_VIDEO||resultCode!=RESULT_OK||data==null)return;
+        LinkedHashSet<Uri> chosen=new LinkedHashSet<>();
+        ClipData clips=data.getClipData();
+        if(clips!=null)for(int i=0;i<clips.getItemCount();i++){
+            Uri uri=clips.getItemAt(i).getUri();
+            if(uri!=null&&"content".equals(uri.getScheme()))chosen.add(uri);
+        }
+        Uri single=data.getData();
+        if(single!=null&&"content".equals(single.getScheme()))chosen.add(single);
+        if(chosen.isEmpty()){display("動画ファイルが選択されていません。");return;}
+        ArrayList<Uri> videos=new ArrayList<>();
+        try{
+            for(Uri uri:chosen){
+                String mime=getContentResolver().getType(uri);
+                if(mime==null||!mime.startsWith("video/")){
+                    display("動画形式を確認できないファイルが含まれています。");
+                    return;
+                }
+                videos.add(uri);
+            }
+        }catch(Exception e){display("選択したファイルを読み取れません。");return;}
+        showTab(2);
+        saveStreams(videos);
     }
     private void saveStreams(ArrayList<Uri> streams) {
         if(streams==null||streams.isEmpty())return;
