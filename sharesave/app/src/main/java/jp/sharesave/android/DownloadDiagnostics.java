@@ -32,6 +32,8 @@ final class DownloadDiagnostics {
             +" / 保存済み: "+state.getLong("debug_saved_bytes",0)+" bytes\n"
             +"作業領域空き: "+state.getLong("debug_work_free",-1)+" bytes"
             +" / 保存領域空き: "+PendingVideoStore.freeSpaceForMedia(c)+" bytes\n"
+            +"HTTPエラー出力行: "+state.getString("debug_http_counts","未記録")+"\n"
+            +"再試行関連出力: "+state.getInt("debug_retry_lines",0)+" 行\n"
             +"エンジン: "+state.getString("engine_core_version","不明")+"\n"
             +DownloadErrorText.scrub(message)+"\n"+DownloadErrorText.scrub(summary);
         if(entry.length()>4000)entry=entry.substring(0,4000);

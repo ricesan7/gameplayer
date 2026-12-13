@@ -1069,47 +1069,7 @@ public class MainActivity extends Activity {
         settingsPage.addView(section("診断・ツール"));
         LinearLayout diagnostics=ShareSaveTheme.card(this);
         Button showError=ShareSaveTheme.button(this,"⌁ ダウンロード診断・コピー",false);
-        showError.setOnClickListener(v->{
-            SharedPreferences p=DownloadService.state(this);
-            String summary=p.getString("error_summary","");
-            String cause=p.getString("error_type","");
-            String recovery=p.getString("recovery_hint","");
-            String details=p.getString("error_detail","");
-            String phase=p.getString("debug_stage","未記録");
-            String preflight=p.getString("preflight_result","未確認");
-            String core=p.getString("engine_core_version","未確認");
-            String mode=p.getString("hls_save_mode","未記録");
-            String strategy=p.getString("download_strategy","未記録");
-            long space=PendingVideoStore.freeSpaceForMedia(this);
-            String freeSpace=space>=0?StreamDetails.formatBytes(space):"取得不可";
-            String lastLine=p.getString("debug_last_line","まだ出力がありません");
-            String warning=p.getString("debug_warning","");
-            long started=p.getLong("debug_started_at",0);
-            long seconds=started>0?Math.max(0,(System.currentTimeMillis()-started)/1000):0;
-            if(details.isEmpty())details="処理中または詳細ログがまだありません。";
-            final String copyText="ShareSaveの診断情報\n"+
-                "経過時間: "+seconds+" 秒\n"+"段階: "+phase+"\n"+
-                "配信先HTTP確認: "+preflight+"\n"+"yt-dlp本体: "+core+"\n"+
-                "保存方式: "+mode+"\n"+
-                "取得方式: "+strategy+"\n"+
-                "端末の空き容量: "+freeSpace+"\n"+
-                "最終出力: "+lastLine+"\n"+
-                (warning.isEmpty()?"":"警告: "+warning+"\n")+
-                "エラー概要: "+summary+"\n"+
-                (cause.isEmpty()?"":"判定: "+cause+"\n")+
-                (recovery.isEmpty()?"":"推奨対応: "+recovery+"\n")+
-                "詳細:\n"+details;
-            TextView report=ShareSaveTheme.text(this,copyText,12,false,ShareSaveTheme.WHITE);
-            report.setTextIsSelectable(true);
-            report.setPadding(dp(14),dp(12),dp(14),dp(12));
-            ScrollView scroll=new ScrollView(this);scroll.addView(report);
-            new AlertDialog.Builder(this).setTitle("ダウンロード診断")
-                .setView(scroll).setPositiveButton("コピー",(d,which)->{
-                    ClipboardManager clip=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-                    clip.setPrimaryClip(ClipData.newPlainText("ShareSave diagnostics",copyText));
-                    display("診断情報をコピーしました。");
-                }).setNegativeButton("閉じる",null).show();
-        });
+        showError.setOnClickListener(v->showTransferDiagnostics());
         diagnostics.addView(showError,ShareSaveTheme.bottomMargin(this,9));
         Button history=ShareSaveTheme.button(this,"失敗履歴（最大30件）・コピー",false);
         history.setOnClickListener(v->{
@@ -1203,7 +1163,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.4.6 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.10 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
@@ -1455,6 +1415,71 @@ public class MainActivity extends Activity {
             if(!images.isEmpty())saveStreams(images);
             else if(url!=null)saveLink(url);
         }
+    }
+    private String transferDiagnosticReport(){
+            SharedPreferences p=DownloadService.state(this);
+            String summary=p.getString("error_summary","");
+            String cause=p.getString("error_type","");
+            String recovery=p.getString("recovery_hint","");
+            String details=p.getString("error_detail","");
+            String phase=p.getString("debug_stage","未記録");
+            String preflight=p.getString("preflight_result","未確認");
+            String core=p.getString("engine_core_version","未確認");
+            String mode=p.getString("hls_save_mode","未記録");
+            String strategy=p.getString("download_strategy","未記録");
+            long space=PendingVideoStore.freeSpaceForMedia(this);
+            String freeSpace=space>=0?StreamDetails.formatBytes(space):"取得不可";
+            String lastLine=p.getString("debug_last_line","まだ出力がありません");
+            String warning=p.getString("debug_warning","");
+            long started=p.getLong("debug_started_at",0);
+            long ended=p.getLong("debug_ended_at",0);
+            long now=ended>=started&&ended>0?ended:System.currentTimeMillis();
+            long seconds=started>0?Math.max(0,(now-started)/1000):0;
+            String outcome=p.getString("debug_outcome","未記録");
+            if("実行中".equals(outcome)&&!DownloadService.isRunning())outcome="停止（結果未記録）";
+            long work=p.getLong("debug_work_bytes",0),saved=p.getLong("debug_saved_bytes",0);
+            long workFree=p.getLong("debug_work_free",-1);
+            String http=p.getString("debug_http_counts","");
+            int lastHttp=p.getInt("debug_last_http",0);
+            long lastOutput=p.getLong("debug_last_output_at",0);
+            long lastGrowth=p.getLong("debug_last_growth_at",0);
+            if(details.isEmpty())details="最終エラー詳細は未記録です。上の観測値を確認してください。";
+            return "ShareSaveの診断情報 (v1.4.10)\n"+
+                "処理結果: "+outcome+"\n"+
+                "経過時間: "+seconds+" 秒\n"+"段階: "+phase+"\n"+
+                "配信先HTTP確認: "+preflight+"\n"+"yt-dlp本体: "+core+"\n"+
+                "保存方式: "+mode+"\n"+
+                "取得方式: "+strategy+"\n"+
+                "端末の空き容量: "+freeSpace+"\n"+
+                "作業ファイル容量（概算・中間ファイル含む）: "+StreamDetails.formatBytes(work)+"\n"+
+                "端末へのコピー済み容量（確定前を含む）: "+StreamDetails.formatBytes(saved)+"\n"+
+                "作業領域空き: "+(workFree<0?"未計測":StreamDetails.formatBytes(workFree))+"\n"+
+                "最後のファイル容量増加: "+TransferTelemetry.age(lastGrowth,now)+"\n"+
+                "最後のエンジン出力: "+TransferTelemetry.age(lastOutput,now)+"\n"+
+                "HTTPエラー検出（出力行単位）: "+(http.isEmpty()?"未検出":http)+"\n"+
+                "最後のHTTPエラー: "+(lastHttp==0?"未検出":String.valueOf(lastHttp))+"\n"+
+                "再試行関連出力: "+p.getInt("debug_retry_lines",0)+" 行 / タイムアウト関連出力: "+p.getInt("debug_timeout_lines",0)+" 行\n"+
+                "注: HTTP事前確認の成功は動画取得の成功を意味しません。エンジン出力がないエラーやURL種別は判定できません。\n"+
+                "最終出力: "+lastLine+"\n"+
+                (warning.isEmpty()?"":"警告: "+warning+"\n")+
+                "エラー概要: "+summary+"\n"+
+                (cause.isEmpty()?"":"判定: "+cause+"\n")+
+                (recovery.isEmpty()?"":"推奨対応: "+recovery+"\n")+
+                "詳細:\n"+details;
+    }
+    private void showTransferDiagnostics(){
+        TextView report=ShareSaveTheme.text(this,transferDiagnosticReport(),12,false,ShareSaveTheme.WHITE);
+        report.setTextIsSelectable(true);
+        report.setPadding(dp(14),dp(12),dp(14),dp(12));
+        ScrollView scroll=new ScrollView(this);scroll.addView(report);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ダウンロード診断")
+            .setView(scroll).setPositiveButton("コピー",(d,which)->{
+                ClipboardManager clip=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                clip.setPrimaryClip(ClipData.newPlainText("ShareSave diagnostics",transferDiagnosticReport()));
+                display("最新の診断情報をコピーしました。");
+            }).setNeutralButton("更新",null).setNegativeButton("閉じる",null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->report.setText(transferDiagnosticReport()));
     }
     private void saveStreams(ArrayList<Uri> streams) {
         if(streams==null||streams.isEmpty())return;

@@ -62,6 +62,36 @@ public final class DownloadService extends Service {
     private volatile boolean monitorEngine=false;
     private volatile File monitoredOutputDir;
     private volatile long lastObservedBytes=0;
+    private final TransferTelemetry telemetry=new TransferTelemetry();
+    private void resetTelemetry(){
+        telemetry.reset();
+        lastOutputPersist=0;
+        state(this).edit().remove("debug_http_counts").remove("debug_last_http")
+            .remove("debug_retry_lines").remove("debug_timeout_lines")
+            .remove("debug_last_output_at").remove("debug_last_growth_at")
+            .remove("debug_ended_at").remove("debug_outcome")
+            .remove("hls_save_mode").remove("download_strategy")
+            .putString("debug_outcome","実行中").apply();
+    }
+    private void persistTelemetry(){
+        TransferTelemetry.Snapshot snapshot=telemetry.snapshot();
+        state(this).edit().putString("debug_http_counts",snapshot.httpCounts)
+            .putInt("debug_last_http",snapshot.lastHttp)
+            .putInt("debug_retry_lines",snapshot.retryLines)
+            .putInt("debug_timeout_lines",snapshot.timeoutLines)
+            .putLong("debug_last_output_at",snapshot.lastOutputAt)
+            .apply();
+    }
+    private void observeWork(){
+        File dir=monitoredOutputDir;
+        if(dir==null)return;
+        long size=outputBytes(dir);
+        SharedPreferences p=state(this);
+        SharedPreferences.Editor e=p.edit().putLong("debug_work_bytes",size)
+            .putLong("debug_work_free",dir.getUsableSpace());
+        if(size>p.getLong("debug_work_bytes",0))e.putLong("debug_last_growth_at",System.currentTimeMillis());
+        e.apply();
+    }
     private long outputBytes(File dir){
         if(dir==null||!dir.isDirectory())return 0;
         long total=0;
@@ -80,9 +110,11 @@ public final class DownloadService extends Service {
     }
     private void rememberOutput(String line){
         rememberLog(line);
+        boolean significant=telemetry.accept(line,System.currentTimeMillis());
         lastEngineActivity=android.os.SystemClock.elapsedRealtime();
         long now=lastEngineActivity;
-        if(now-lastOutputPersist>1800){
+        if(significant||now-lastOutputPersist>1800){
+            persistTelemetry();
             lastOutputPersist=now;
             state(this).edit()
                 .putString("debug_last_line",DownloadErrorText.scrub(line))
@@ -111,7 +143,7 @@ public final class DownloadService extends Service {
         long abortAfter=DownloadSafety.abortMillis(isMerging);
         File work=monitoredOutputDir;
         long free=work==null?-1:work.getUsableSpace();
-        state(this).edit().putLong("debug_work_bytes",size).putLong("debug_work_free",free).apply();
+        observeWork();
         if(work!=null&&!DownloadSafety.hasSpace(free,0)){
             abortEngine("作業領域の空き容量が不足したため中断しました。");
             return;
@@ -242,6 +274,7 @@ public final class DownloadService extends Service {
         monitorEngine=false;
         timedOut.set(false);
         synchronized(engineLog){engineLog.clear();}
+        resetTelemetry();
         state(this).edit().remove("error_detail").remove("error_summary")
             .remove("error_type").remove("recovery_hint")
             .remove("debug_last_line").remove("debug_warning").remove("preflight_result")
@@ -298,6 +331,7 @@ public final class DownloadService extends Service {
                 monitorEngine=false;
                 processingStage="";
                 synchronized(engineLog){engineLog.clear();}
+                resetTelemetry();
                 state(this).edit().remove("error_detail").remove("error_summary")
                     .remove("error_type").remove("recovery_hint")
                     .remove("debug_last_line").remove("debug_warning").remove("preflight_result")
@@ -432,6 +466,7 @@ public final class DownloadService extends Service {
             DownloadDiagnostics.complete(this);
         }catch(Exception e){
             if(timedOut.get())e=new IOException(abortReason(),e);
+            persistTelemetry();
             ArrayList<String> logged=getLogSnapshot();
             String summary=DownloadErrorText.select(e.getMessage(),logged);
             String detail=DownloadErrorText.details(e.getMessage(),logged);
@@ -462,6 +497,9 @@ public final class DownloadService extends Service {
         return succeeded;
     }
      private void finish(String message,boolean cancelled,boolean succeeded){
+        persistTelemetry();
+        state(this).edit().putLong("debug_ended_at",System.currentTimeMillis())
+            .putString("debug_outcome",succeeded?"完了":cancelled?"中止":"失敗").apply();
         publish(message,succeeded?100:-1,false);
         Notification.Builder n=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(succeeded?android.R.drawable.stat_sys_download_done:
@@ -692,7 +730,10 @@ public final class DownloadService extends Service {
                     }
                 }
                 throw engineError;
-            }finally{monitorEngine=false;processingStage="SAVING";}
+            }finally{
+                observeWork();persistTelemetry();
+                monitorEngine=false;processingStage="SAVING";
+            }
             if(timedOut.get())throw new IOException(abortReason());
             if(stopFlag.get())throw new IOException("中止しました。");
             stage("ダウンロード完了・保存ファイルを検証中…");
@@ -805,7 +846,8 @@ public final class DownloadService extends Service {
                 out.write(buf,0,n);
                 if(total-checked>=16L*1024*1024){
                     checked=total;
-                    state(this).edit().putLong("debug_saved_bytes",total).apply();
+                    state(this).edit().putLong("debug_saved_bytes",total)
+                        .putLong("debug_last_growth_at",System.currentTimeMillis()).apply();
                     requireMediaSpace(0);
                 }
                 if(expected>0){
@@ -815,7 +857,8 @@ public final class DownloadService extends Service {
                     publish("端末へ保存中 "+copied+"%（最終工程）",shown,true);
                 }
             }
-            state(this).edit().putLong("debug_saved_bytes",total).apply();
+            state(this).edit().putLong("debug_saved_bytes",total)
+                .putLong("debug_last_growth_at",System.currentTimeMillis()).apply();
             if(total==0)throw new IOException("動画が空でした。");
             if(expected>0 && total!=expected)throw new IOException("動画の取得サイズが一致しません。通信切断または保存不完全です。");
             // Wait for output.close() before marking the file visible to gallery.
