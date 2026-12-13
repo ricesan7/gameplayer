@@ -54,7 +54,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
 
 public class MainActivity extends Activity {
-    private static final int REQUEST_IMPORT_VIDEO=4107;
     private static final long LIMIT=4L*1024*1024*1024; // 4 GiB max for long HLS recordings
     private static final Pattern HTTPS=Pattern.compile("https://[^\\s<>\\\"']+",Pattern.CASE_INSENSITIVE);
     // Transfers are owned by DownloadService, not by the Activity lifecycle.
@@ -1033,19 +1032,6 @@ public class MainActivity extends Activity {
         dlCard.addView(cancelDl,cancelParams);
         downloadsPage.addView(dlCard,ShareSaveTheme.bottomMargin(this,12));
 
-        downloadsPage.addView(section("許可済みHLSストリーミング保存"));
-        LinearLayout liveCard=ShareSaveTheme.card(this);
-        liveCard.addView(ShareSaveTheme.text(this,
-            "配信元が X-ShareSave-Recording: allowed を返す非暗号化HTTPS HLSメディアプレイリスト専用。最長120分、MP4優先（非対応時はTS）。画面録画は行いません。",
-            12,false,ShareSaveTheme.SECONDARY));
-        Button liveStart=ShareSaveTheme.button(this,"↓ ストリーミング保存開始",true);
-        liveStart.setOnClickListener(v->showAuthorizedLiveDialog());
-        liveCard.addView(liveStart,ShareSaveTheme.bottomMargin(this,8));
-        Button liveEnd=ShareSaveTheme.button(this,"■ 取得停止・保存",false);
-        liveEnd.setOnClickListener(v->DownloadService.stopLiveFromActivity(this));
-        liveCard.addView(liveEnd,lp(-1,44));
-        downloadsPage.addView(liveCard,ShareSaveTheme.bottomMargin(this,12));
-
         downloadsPage.addView(section("予約ダウンロードキュー"));
         downloadQueueCount=ShareSaveTheme.text(this,"予約を読み込み中…",
             13,true,ShareSaveTheme.CYAN);
@@ -1070,13 +1056,7 @@ public class MainActivity extends Activity {
 
         Button completed=ShareSaveTheme.button(this,"✓ 完了した動画を表示",true);
         completed.setOnClickListener(v->openLibrary());
-        downloadsPage.addView(completed,ShareSaveTheme.bottomMargin(this,8));
-        Button importVideo=ShareSaveTheme.button(this,"＋ 動画ファイルを取り込む",false);
-        importVideo.setOnClickListener(v->chooseLocalVideos());
-        downloadsPage.addView(importVideo,lp(-1,46));
-        downloadsPage.addView(ShareSaveTheme.text(this,
-            "端末内の保存済み動画をShareSaveにコピーします。元のファイルは変更しません。",
-            12,false,ShareSaveTheme.SECONDARY));
+        downloadsPage.addView(completed,lp(-1,46));
 
         // SETTINGS - diagnostics and manual engine updates.
         android.widget.ScrollView settingsScroll=new android.widget.ScrollView(this);
@@ -1223,7 +1203,7 @@ public class MainActivity extends Activity {
         recoveryCard.addView(clearPending,new LinearLayout.LayoutParams(-1,dp(43)));
         settingsPage.addView(recoveryCard,ShareSaveTheme.bottomMargin(this,12));
         settingsPage.addView(ShareSaveTheme.text(this,
-            "ShareSave 1.4.9 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
+            "ShareSave 1.4.6 — 保存先 Movies/ShareSave\n動画の保存と通信の安全性を優先します。",
             12,false,ShareSaveTheme.SECONDARY));
 
         // Bottom navigation; every visible button has an active destination.
@@ -1476,45 +1456,6 @@ public class MainActivity extends Activity {
             else if(url!=null)saveLink(url);
         }
     }
-    private void chooseLocalVideos(){
-        if(DownloadService.isRunning()){
-            display("他の保存処理が終了してから取り込んでください。");
-            return;
-        }
-        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("video/*")
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try{startActivityForResult(picker,REQUEST_IMPORT_VIDEO);}
-        catch(ActivityNotFoundException e){display("ファイル選択アプリが見つかりません。");}
-    }
-    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
-        super.onActivityResult(requestCode,resultCode,data);
-        if(requestCode!=REQUEST_IMPORT_VIDEO||resultCode!=RESULT_OK||data==null)return;
-        LinkedHashSet<Uri> chosen=new LinkedHashSet<>();
-        ClipData clips=data.getClipData();
-        if(clips!=null)for(int i=0;i<clips.getItemCount();i++){
-            Uri uri=clips.getItemAt(i).getUri();
-            if(uri!=null&&"content".equals(uri.getScheme()))chosen.add(uri);
-        }
-        Uri single=data.getData();
-        if(single!=null&&"content".equals(single.getScheme()))chosen.add(single);
-        if(chosen.isEmpty()){display("動画ファイルが選択されていません。");return;}
-        ArrayList<Uri> videos=new ArrayList<>();
-        try{
-            for(Uri uri:chosen){
-                String mime=getContentResolver().getType(uri);
-                if(mime==null||!mime.startsWith("video/")){
-                    display("動画形式を確認できないファイルが含まれています。");
-                    return;
-                }
-                videos.add(uri);
-            }
-        }catch(Exception e){display("選択したファイルを読み取れません。");return;}
-        showTab(2);
-        saveStreams(videos);
-    }
     private void saveStreams(ArrayList<Uri> streams) {
         if(streams==null||streams.isEmpty())return;
         if(DownloadService.isRunning()){
@@ -1539,26 +1480,6 @@ public class MainActivity extends Activity {
             startForegroundService(service);
             display("バックグラウンドで共有ファイルを保存します。");
         }catch(Exception e){display("保存を開始できませんでした: "+e.getMessage());}
-    }
-    private void showAuthorizedLiveDialog(){
-        if(DownloadService.isRunning()){display("他の保存処理が終了してから取得を開始してください。");return;}
-        android.widget.EditText input=new android.widget.EditText(this);
-        input.setSingleLine(true);
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("https://…/live.m3u8");
-        new AlertDialog.Builder(this).setTitle("保存許可済みHLS")
-            .setMessage("自身が管理する配信、または保存が明示的に許可されている配信のみ入力してください。配信元の許可ヘッダーを検査します。")
-            .setView(input).setNegativeButton("キャンセル",null)
-            .setPositiveButton("許可を確認して保存",(dialog,which)->{
-                String url=input.getText().toString().trim();
-                try{
-                    LiveHlsPlaylist.validateManifestUrl(url);
-                    if(DownloadService.isRunning()){display("他の処理が実行中です。");return;}
-                    startForegroundService(new Intent(this,DownloadService.class)
-                        .setAction(DownloadService.ACTION_RECORD_LIVE).putExtra(DownloadService.EXTRA_URL,url));
-                    showTab(2);
-                }catch(Exception e){display("取得開始に失敗: "+DownloadErrorText.scrub(e.getMessage()));}
-            }).show();
     }
     private void saveLink(String raw){
         saveLinkWithContext(raw,null,null);

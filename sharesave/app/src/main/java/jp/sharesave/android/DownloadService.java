@@ -28,8 +28,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class DownloadService extends Service {
     public static final String ACTION_DOWNLOAD="jp.sharesave.android.DOWNLOAD";
-    public static final String ACTION_RECORD_LIVE="jp.sharesave.android.RECORD_LIVE";
-    public static final String ACTION_STOP_LIVE="jp.sharesave.android.STOP_LIVE";
     public static final String ACTION_SHARE="jp.sharesave.android.SHARE_MEDIA";
     public static final String ACTION_CANCEL="jp.sharesave.android.CANCEL";
     public static final String ACTION_UPDATE="jp.sharesave.android.UPDATE_ENGINE";
@@ -52,12 +50,6 @@ public final class DownloadService extends Service {
     private static volatile boolean running=false;
     public static boolean isRunning(){return running;}
     private final AtomicBoolean cancel=new AtomicBoolean(false);
-    private final AtomicBoolean liveStop=new AtomicBoolean(false);
-    private volatile boolean liveActive=false,liveFinalizing=false;
-    private String liveResultMessage="ストリーミング保存が完了しました";
-    public static void stopLiveFromActivity(Context c){
-        if(isRunning())c.startService(new Intent(c,DownloadService.class).setAction(ACTION_STOP_LIVE));
-    }
     private volatile String processId;
     private volatile boolean initialized;
     private volatile long expectedDirectBytes=-1;
@@ -199,20 +191,7 @@ public final class DownloadService extends Service {
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String action=intent==null?null:intent.getAction();
-        if(ACTION_STOP_LIVE.equals(action)){
-            if(liveActive&&!liveFinalizing){
-                liveStop.set(true);
-                publish("ストリーミング取得を終了しています…",-1,true);
-            }
-            if(!busy.get())stopSelf();
-            return START_NOT_STICKY;
-        }
         if(ACTION_CANCEL.equals(action)){
-            if(liveActive&&!liveFinalizing){
-                liveStop.set(true);
-                publish("ストリーミング取得を終了しています…",-1,true);
-                return START_NOT_STICKY;
-            }
             if(busy.get()){
                 cancel.set(true);
                 String id=processId;
@@ -224,7 +203,7 @@ public final class DownloadService extends Service {
         boolean queueRequest=ACTION_DOWNLOAD.equals(action)||
             ACTION_RESUME_QUEUE.equals(action);
         if(!queueRequest&&!ACTION_SHARE.equals(action)&&
-            !ACTION_UPDATE.equals(action)&&!ACTION_RECOVER.equals(action)&&!ACTION_RECORD_LIVE.equals(action)){
+            !ACTION_UPDATE.equals(action)&&!ACTION_RECOVER.equals(action)){
             stopSelf();return START_NOT_STICKY;
         }
         if(queueRequest){
@@ -259,10 +238,6 @@ public final class DownloadService extends Service {
             return START_NOT_STICKY;
         }
         cancel.set(false);
-        liveStop.set(false);
-        liveActive=ACTION_RECORD_LIVE.equals(action);
-        liveFinalizing=false;
-        liveResultMessage="ストリーミング保存が完了しました";
         processingStage="";
         monitorEngine=false;
         timedOut.set(false);
@@ -284,7 +259,6 @@ public final class DownloadService extends Service {
         }catch(Exception e){
             busy.set(false);
             running=false;
-            liveActive=false;
             state(this).edit().putBoolean("active",false).putString("message",
                 "バックグラウンドサービスを開始できません: "+
                 DownloadErrorText.scrub(e.getMessage())).apply();
@@ -402,9 +376,9 @@ public final class DownloadService extends Service {
             .setVisibility(Notification.VISIBILITY_PRIVATE);
         if(active){
             b.setProgress(100,Math.max(0,percent),percent<0);
-            Intent stop=new Intent(this,DownloadService.class).setAction(liveActive&&!liveFinalizing?ACTION_STOP_LIVE:ACTION_CANCEL);
+            Intent stop=new Intent(this,DownloadService.class).setAction(ACTION_CANCEL);
             PendingIntent pi=PendingIntent.getService(this,12,stop,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            b.addAction(android.R.drawable.ic_menu_close_clear_cancel,liveActive&&!liveFinalizing?"取得停止・保存":"中止",pi);
+            b.addAction(android.R.drawable.ic_menu_close_clear_cancel,"中止",pi);
         }
         return b.build();
     }
@@ -437,8 +411,6 @@ public final class DownloadService extends Service {
                 maybeUpdateEngine(true);
             }else if(ACTION_RECOVER.equals(request.getAction())){
                 restorePendingVideo();
-            }else if(ACTION_RECORD_LIVE.equals(request.getAction())){
-                recordAuthorizedLive(request.getStringExtra(EXTRA_URL));
             }else if(ACTION_SHARE.equals(request.getAction()))saveStreams(request);
             else{
                 String url=request.getStringExtra(EXTRA_URL);
@@ -455,8 +427,7 @@ public final class DownloadService extends Service {
             finish(ACTION_UPDATE.equals(request.getAction())?
                 "yt-dlpの更新確認が完了しました":
                 ACTION_RECOVER.equals(request.getAction())?
-                "保留していた動画の保存が完了しました":ACTION_RECORD_LIVE.equals(request.getAction())?
-                liveResultMessage:"ダウンロードが完了しました",false,true);
+                "保留していた動画の保存が完了しました":"ダウンロードが完了しました",false,true);
             succeeded=true;
             DownloadDiagnostics.complete(this);
         }catch(Exception e){
@@ -481,8 +452,6 @@ public final class DownloadService extends Service {
             monitoredOutputDir=null;
             String id=processId;processId=null;
             if(wakeLock!=null&&wakeLock.isHeld())wakeLock.release();
-            liveActive=false;
-            liveFinalizing=false;
             if(!queueMode){
                 busy.set(false);
                 running=false;
@@ -523,58 +492,6 @@ public final class DownloadService extends Service {
         executor.shutdownNow();
         watchdog.shutdownNow();
         super.onDestroy();
-    }
-    private void recordAuthorizedLive(String url) throws Exception{
-        stage("配信元の保存許可とHLS形式を確認しています…");
-        File dir=PendingVideoStore.directory(this);
-        if(!dir.exists()&&!dir.mkdirs())throw new IOException("保留フォルダを作成できません");
-        String base="live_"+System.currentTimeMillis()+"_"+UUID.randomUUID();
-        File output=new File(dir,base+".ts");
-        File mp4=new File(dir,base+".mp4.tmp");
-        try{
-            // Existing server opt-in and clear HLS checks are unchanged.
-            AuthorizedLiveRecorder.record(url,output,liveStop,cancel,(elapsed,bytes)->{
-                state(this).edit().putLong("debug_work_bytes",bytes)
-                    .putLong("debug_work_free",dir.getUsableSpace()).apply();
-                stage("ストリーミング取得中 "+(elapsed/60)+"分"+(elapsed%60)+"秒 / "+StreamDetails.formatBytes(bytes));
-            });
-            if(cancel.get())throw new InterruptedIOException("取得が中断されました");
-            if(output.length()==0)throw new IOException("保存できる配信データはありません");
-            liveFinalizing=true;
-            File selected=output;
-            String mime="video/mp2t",name=base+".ts";
-            if(StreamMp4Policy.hasRemuxSpace(dir.getUsableSpace(),output.length())){
-                try{
-                    stage("MP4形式へ無劣化で格納しています…");
-                    LocalTsMp4.remux(output,mp4,cancel,bytes->{
-                        state(this).edit().putLong("debug_work_bytes",output.length()+bytes)
-                            .putLong("debug_work_free",dir.getUsableSpace()).apply();
-                        publish("MP4格納中 "+StreamDetails.formatBytes(bytes),-1,true);
-                    });
-                    selected=mp4;mime="video/mp4";name=base+".mp4";
-                }catch(Exception e){
-                    mp4.delete();
-                    if(cancel.get()||Thread.currentThread().isInterrupted())throw e;
-                    rememberLog("MP4格納を省略: "+DownloadErrorText.scrub(e.getMessage()));
-                }
-            }
-            if(cancel.get())throw new InterruptedIOException("保存が中断されました");
-            expectedSavingBytes=selected.length();
-            stage("配信ファイルを端末へ保存しています…");
-            try(InputStream in=new FileInputStream(selected)){
-                store(in,mime,name,cancel);
-            }finally{expectedSavingBytes=-1;}
-            liveResultMessage=selected==mp4?"ストリーミング保存完了（MP4）":
-                "ストリーミング保存完了（元のTS形式）";
-            if(!output.delete())rememberLog("取得済み原本の削除に失敗しました");
-        }catch(Exception e){
-            if(output.length()>0)throw new IOException("保存中断。取得済みTSを保留しました。設定から復旧できます。 "+
-                DownloadErrorText.scrub(e.getMessage()),e);
-            throw e;
-        }finally{
-            if(mp4.exists())mp4.delete();
-            if(output.exists()&&output.length()==0)output.delete();
-        }
     }
     private boolean directMedia(String url){
         try{
